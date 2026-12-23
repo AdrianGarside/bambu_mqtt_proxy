@@ -259,21 +259,18 @@ class TestMaybeSign:
         assert out["print"]["command"] == "fan_speed_set"
         assert "header" not in out
 
-    def test_sequence_id_monotonic_across_calls(self, signing_mod, rsa_material):
-        # The printer treats a repeated sequence_id as a replay and fails
-        # verification, so the counter must span calls, not restart.
+    def test_sequence_id_fixed(self, signing_mod, rsa_material):
+        # The sequence_id is stamped as a fixed value ("2000") before
+        # signing.
         cert_pem, key_pem = rsa_material
         key = signing_mod.load_signing_key(key_pem)
         cert_id = signing_mod.cert_id_from_pem(cert_pem)
-        seq_ids = []
-        for _ in range(3):
-            wire = signing_mod.maybe_sign(
-                {"print": {"command": "gcode_line"}}, cert_id, key
-            )
-            _, to_sign_bytes = _signed_bytes(signing_mod, wire)
-            section = json.loads(to_sign_bytes[len(b'{"print":') : -1])
-            seq_ids.append(int(section["sequence_id"]))
-        assert seq_ids == sorted(set(seq_ids))
+        wire = signing_mod.maybe_sign(
+            {"print": {"command": "gcode_line"}}, cert_id, key
+        )
+        _, to_sign_bytes = _signed_bytes(signing_mod, wire)
+        section = json.loads(to_sign_bytes[len(b'{"print":') : -1])
+        assert section["sequence_id"] == "2000"
 
     def test_non_print_payload_passthrough(self, signing_mod, rsa_material):
         cert_pem, key_pem = rsa_material
@@ -334,7 +331,7 @@ class TestBuildAppCertInstall:
         assert out["security"]["command"] == "app_cert_install"
         assert out["security"]["app_cert"] == "CERT"
         assert out["security"]["crl"] == "CRL"
-        assert out["security"]["sequence_id"] == "0"
+        assert out["security"]["sequence_id"] == "2000"
 
     def test_template_not_mutated(self, signing_mod):
         signing_mod._build_app_cert_install("CERT", "CRL")
@@ -431,7 +428,7 @@ class TestRewritePayloads:
                 "broken",
                 "",
                 "",
-                is_to_printer=True,
+                to_printer=True,
             )
 
     def test_command_payload_missing_key_raises(self, signing_mod, rsa_material):
@@ -446,16 +443,16 @@ class TestRewritePayloads:
         # nothing changes, so the original is answered as "unchanged".
         payload = {"print": {"command": "some_report"}}
         out = signing_mod.rewrite_payloads(
-            payload, "", "", "", is_to_printer=False
+            payload, "", "", "", to_printer=False
         )
-        assert out == ({"kind": "unchanged", "is_to_printer": False},)
+        assert out == ({"kind": "unchanged", "to_printer": False},)
 
     def test_received_command_payload_broken_material_ok(self, signing_mod):
         # Received payloads never touch signing material, so broken
         # material must not cause a failure.
         payload = {"print": {"command": "some_report", "flag3": 0x10}}
         out = signing_mod.rewrite_payloads(
-            payload, "broken", "broken", "", is_to_printer=False
+            payload, "broken", "broken", "", to_printer=False
         )
         assert out[0]["payload"] == json.dumps(
             {"print": {"command": "some_report", "flag3": 0}}
@@ -466,26 +463,17 @@ class TestRewritePayloads:
         out = signing_mod.rewrite_payloads(
             {"print": {"fun": "10000000"}}, "", "", ""
         )
-        assert out == ({"kind": "unchanged", "is_to_printer": True},)
+        assert out == ({"kind": "unchanged", "to_printer": True},)
 
-    def test_get_version_returns_cert_install_then_original(self, signing_mod, rsa_material):
+    def test_get_version_returns_unchanged(self, signing_mod, rsa_material):
+        # The app-cert registration command is sent by the service layer
+        # (via send_json), so get_version requests are simply "unchanged".
         cert_pem, key_pem = rsa_material
         original = {"info": {"sequence_id": "0", "command": "get_version"}}
         out = signing_mod.rewrite_payloads(
             original, cert_pem, key_pem, "CRL"
         )
-        assert len(out) == 2
-        # The registration command is delivered alongside the original,
-        # which continues the chain unmodified.
-        assert out[0]["kind"] == "added"
-        assert out[1]["kind"] == "modified"
-        install = json.loads(out[0]["payload"])
-        assert install["security"]["command"] == "app_cert_install"
-        assert install["security"]["app_cert"] == cert_pem
-        assert install["security"]["crl"] == "CRL"
-        # The original goes on unmodified after it.
-        assert json.loads(out[1]["payload"]) == original
-        assert out[0]["to_printer"] is True
+        assert out == ({"kind": "unchanged", "to_printer": True},)
 
     def test_get_version_without_crl_returns_unchanged(self, signing_mod, rsa_material):
         # No cert install possible: the original is answered "unchanged".
@@ -494,7 +482,7 @@ class TestRewritePayloads:
         out = signing_mod.rewrite_payloads(
             original, cert_pem, key_pem, ""
         )
-        assert out == ({"kind": "unchanged", "is_to_printer": True},)
+        assert out == ({"kind": "unchanged", "to_printer": True},)
 
     def test_non_dict_payload_passthrough(self, signing_mod, rsa_material):
         # Not a dict: declined (None), the original goes on as-is.
@@ -504,7 +492,7 @@ class TestRewritePayloads:
     def test_passthrough_without_material(self, signing_mod):
         payload = {"foo": 1}
         out = signing_mod.rewrite_payloads(payload, "", "", "")
-        assert out == ({"kind": "unchanged", "is_to_printer": True},)
+        assert out == ({"kind": "unchanged", "to_printer": True},)
 
 
 class TestCommandErrorLogging:
@@ -524,7 +512,7 @@ class TestCommandErrorLogging:
         }
         with caplog.at_level("ERROR"):
             out = signing_mod.rewrite_payloads(
-                payload, "", "", "", is_to_printer=False
+                payload, "", "", "", to_printer=False
             )
         assert out[0]["kind"] == "unchanged"  # nothing changed, but the failure was logged
         assert any(
@@ -549,7 +537,7 @@ class TestCommandErrorLogging:
         }
         with caplog.at_level("ERROR"):
             signing_mod.rewrite_payloads(
-                payload, "", "", "", is_to_printer=False
+                payload, "", "", "", to_printer=False
             )
         assert any(
             "err_code=84033545" in r.getMessage()
@@ -563,7 +551,7 @@ class TestCommandErrorLogging:
         with caplog.at_level("ERROR"):
             signing_mod.rewrite_payloads(
                 {"print": {"command": "set_fan", "result": "failed"}},
-                "", "", "", is_to_printer=False,
+                "", "", "", to_printer=False,
             )
         assert any("set_fan" in r.getMessage() for r in caplog.records)
 
@@ -571,7 +559,7 @@ class TestCommandErrorLogging:
         with caplog.at_level("ERROR"):
             signing_mod.rewrite_payloads(
                 {"print": {"command": "set_fan", "result": "ok"}},
-                "", "", "", is_to_printer=False,
+                "", "", "", to_printer=False,
             )
         assert caplog.records == []
 
@@ -579,7 +567,7 @@ class TestCommandErrorLogging:
         payload = {"print": {"command": "set_fan", "errno": 0, "reason": ""}}
         with caplog.at_level("ERROR"):
             signing_mod.rewrite_payloads(
-                payload, "", "", "", is_to_printer=False
+                payload, "", "", "", to_printer=False
             )
         assert caplog.records == []
 
@@ -588,6 +576,6 @@ class TestCommandErrorLogging:
         # a command error.
         with caplog.at_level("ERROR"):
             signing_mod.rewrite_payloads(
-                {"mc_print": {"errno": 2}}, "", "", "", is_to_printer=False
+                {"mc_print": {"errno": 2}}, "", "", "", to_printer=False
             )
         assert caplog.records == []

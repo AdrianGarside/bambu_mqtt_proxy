@@ -1,10 +1,10 @@
 """Support for the Bambu MQTT Signing Proxy integration.
 
 Exposes a service that other integrations can call with a JSON string.
-The service returns a list of payloads to publish instead: signing
-information is added, signing-required flags are stripped, and on
-get_version requests the app-cert registration command is returned as
-its own payload before the original request.
+The service returns the rewritten payload: signing information is added
+and signing-required flags are stripped. On get_version requests the
+app-cert registration command is sent directly to the printer via the
+bambu_lab send_json service before the original request.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
-    ATTR_IS_TO_PRINTER,
+    ATTR_TO_PRINTER,
     ATTR_PAYLOAD,
     ATTR_SERIAL,
     CONF_SLICER_CERT,
@@ -36,9 +36,10 @@ from .const import (
     DATA_REWRITE_SYNC,
     DOMAIN,
     SERVICE_REWRITE_JSON,
+    SERVICE_SEND_JSON,
 )
 from .device_cert import device_public_key_from_pem, extract_device_cert_pem
-from .signing import rewrite_payloads
+from .signing import _build_app_cert_install, _is_get_version, rewrite_payloads
 
 LOGGER = logging.getLogger(__name__)
 
@@ -48,25 +49,23 @@ SERVICE_REWRITE_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_PAYLOAD): cv.string,
         vol.Required(ATTR_SERIAL): cv.string,
-        vol.Optional(ATTR_IS_TO_PRINTER, default=True): cv.boolean,
+        vol.Optional(ATTR_TO_PRINTER, default=True): cv.boolean,
     }
 )
-
 
 def rewrite_payload_sync(
     hass: HomeAssistant,
     entry_data: dict[str, Any],
     payload_str: str,
     serial: str,
-    is_to_printer: bool,
+    to_printer: bool,
 ) -> ServiceResponse:
-    """Perform the rewrite for one service call.
+    """Rewrite one payload: the decision to modify it or not.
 
-    Returns {"payloads": [{"kind": ..., "payload": ..., "is_to_printer":
-    ...}, ...]} where kind is "modified" (continues the chain), "added"
-    (delivered alongside, never travels down the chain), or "unchanged"
-    (no payload key; the original was not modified); each answer
-    carries the direction it goes in. Raises when processing fails (the
+    Returns {"payloads": [{"kind": ..., "payload": ..., "to_printer":
+    ...}]} with a single entry: kind is "modified" (the rewritten
+    payload continues the chain) or "unchanged" (no payload key; the
+    original was not modified). Raises when processing fails (the
     caller catches and keeps the original payload).
     """
     cert = entry_data.get(CONF_SLICER_CERT, "")
@@ -97,6 +96,7 @@ def rewrite_payload_sync(
         else:
             device_cert_pem = cert_pem
             certs[serial] = cert_pem
+            LOGGER.info(f"GOT {serial} CERT OF {cert_pem}")
 
     answers = rewrite_payloads(
         payload,
@@ -104,12 +104,14 @@ def rewrite_payload_sync(
         slicer_key=key,
         slicer_crl=crl,
         device_cert_pem=device_cert_pem,
-        is_to_printer=is_to_printer,
+        to_printer=to_printer,
     )
 
     # Serialize to a list: service responses cross the event loop via
     # JSON-ish transport, and consumers check isinstance(answers, list).
-    return {"payloads": [dict(a) for a in answers] if answers is not None else None}
+    return {
+        "payloads": [dict(a) for a in answers] if answers is not None else None
+    }
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -125,24 +127,39 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def handle_rewrite_json(call: ServiceCall) -> ServiceResponse:
         """Handle the rewrite_json service call.
 
-        Returns {"payloads": [{"kind": ..., "payload": ..., "is_to_printer":
-        ...}, ...]} where kind is "modified" (continues the chain),
-        "added" (delivered alongside, never travels down the chain), or
-        "unchanged" (no payload key; the original was not modified).
+        Returns {"payloads": [{"kind": ..., "payload": ..., "to_printer":
+        ...}]} with a single entry: kind is "modified" (the rewritten
+        payload continues the chain) or "unchanged" (no payload key).
         Processing errors raise; the caller catches and keeps the
         original payload unchanged.
 
-        The work runs in a worker thread: cert/key parsing and RSA
-        signing must never hold the event loop, which time-boxed callers
-        (MQTT threads awaiting responses) depend on.
+        On get_version requests the app-cert registration command is
+        sent here, on the event loop, via the bambu_lab send_json
+        service. The rewrite itself runs in a worker thread: cert/key
+        parsing and RSA signing must never hold the event loop, which
+        time-boxed callers (MQTT threads awaiting responses) depend on.
         """
+        serial = call.data[ATTR_SERIAL]
+        if _is_get_version(json.loads(call.data[ATTR_PAYLOAD])):
+            install = _build_app_cert_install(
+                entry.data.get(CONF_SLICER_CERT, ""),
+                entry.data.get(CONF_SLICER_CRL, ""),
+            )
+            if install is not None:
+                await hass.services.async_call(
+                    "bambu_lab",
+                    SERVICE_SEND_JSON,
+                    {ATTR_SERIAL: serial, ATTR_PAYLOAD: json.dumps(install)},
+                    blocking=True,
+                    return_response=True,
+                )
         return await hass.async_add_executor_job(
             rewrite_payload_sync,
             hass,
             entry.data,
             call.data[ATTR_PAYLOAD],
-            call.data[ATTR_SERIAL],
-            call.data.get(ATTR_IS_TO_PRINTER, True),
+            serial,
+            call.data.get(ATTR_TO_PRINTER, True),
         )
 
     hass.services.async_register(
@@ -156,8 +173,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Direct callable for consumers already running on the event loop
     # thread: a service call from there would deadlock (the caller blocks
     # the loop while waiting for a coroutine that must run on it).
-    hass.data[DOMAIN][DATA_REWRITE_SYNC] = lambda payload_str, serial, is_to_printer: (
-        rewrite_payload_sync(hass, entry.data, payload_str, serial, is_to_printer)
+    hass.data[DOMAIN][DATA_REWRITE_SYNC] = (
+        lambda payload_str, serial, to_printer: rewrite_payload_sync(
+            hass, entry.data, payload_str, serial, to_printer
+        )
     )
 
     return True

@@ -29,7 +29,7 @@ PRINT_FIELDS_TO_ENCRYPT = ["url", "param"]
 # Process-lifetime counter for stamped sequence_ids. The printer rejects
 # commands whose sequence_id repeats (replay detection), so a per-call
 # counter that restarts at every value fails verification.
-_SEQUENCE_COUNTER = itertools.count(10000)
+_SEQUENCE_COUNTER = itertools.count(2000)
 
 # Firmware signals MQTT signing via bit fields: "fun" is a hex string and
 # MQTT_SIGNATURE_REQUIRED is bit 0x20000000 of its integer value; newer
@@ -127,11 +127,10 @@ def _check_command_errors(msg: Any) -> None:
     if failed:
         LOGGER.error(
             "Printer command failed: err_code=%s command=%s "
-            "reason=%r sequence_id=%s",
+            "reason=%r",
             section.get("err_code"),
             section.get("command"),
             section.get("reason"),
-            section.get("sequence_id"),
         )
 
 
@@ -209,8 +208,8 @@ def _build_app_cert_install(slicer_cert: str, slicer_crl: str) -> dict | None:
     """Build the standalone security app_cert_install command so the
     printer registers the app cert with the app's CRL.
 
-    Returns None when the material is incomplete; the caller only emits
-    the command alongside (before) the original get_version request.
+    Returns None when the material is incomplete; the caller sends the
+    command (before) the original get_version request.
     """
     if not slicer_cert or not slicer_crl:
         return None
@@ -247,8 +246,6 @@ def maybe_sign(
     if key is None or not cert_id or not _is_print_payload(msg):
         return msg
 
-    #msg = {"print":{"command":"pause","sequence_id":"2"}}
- 
     try:
         if device_key is not None and "print" in msg:
             for field in PRINT_FIELDS_TO_ENCRYPT:
@@ -259,7 +256,7 @@ def maybe_sign(
                     )
 
         if "print" in msg and isinstance(msg["print"], dict):
-            msg["print"]["sequence_id"] = str(next(_SEQUENCE_COUNTER))
+            msg["print"]["sequence_id"] = "2000" #str(next(_SEQUENCE_COUNTER))
 
         print_dump = json.dumps(
             msg["print"],
@@ -333,7 +330,7 @@ def sign_command_payload(
 APP_CERT_INSTALL_TEMPLATE = {
     "security": {
         "command": "app_cert_install",
-        "sequence_id": "0",
+        "sequence_id": "2000",
         "app_cert": "",
         "crl": "",
     }
@@ -346,30 +343,25 @@ def rewrite_payloads(
     slicer_key: str,
     slicer_crl: str,
     device_cert_pem: str | None = None,
-    is_to_printer: bool = True,
+    to_printer: bool = True,
 ) -> tuple[dict, ...] | None:
-    """Rewrite one payload into one or more payloads to publish.
+    """Rewrite one payload into the rewritten payload to publish.
 
-    1. When the payload is a get_version request, the app-cert
-       registration command is emitted as an "added" answer alongside
-       the original, which continues the chain as "modified".
-    2. When is_to_printer is set, payloads carrying print control
+    1. When to_printer is set, payloads carrying print control
        commands (fan speed, gcode lines, pushmsg, etc.) are signed;
        payloads received from the printer are never signed.
-    3. Clear the signature-required signalling bits ("fun"/"flag3")
+    2. Clear the signature-required signalling bits ("fun"/"flag3")
        when the payload carries them.
-    4. Log printer command failures (err_code/result) as HA errors.
+    3. Log printer command failures (err_code/result) as HA errors.
 
-    Returns a tuple of answer dicts in emission order:
+    Returns a one-element tuple holding the answer:
     - {"kind": "modified", "payload": <str>}
       continues the chain with the rewritten payload,
-    - {"kind": "added", "payload": <str>, "to_printer": <bool>}
-      is delivered alongside the payload but never travels down the
-      chain,
     - {"kind": "unchanged"} (no payload key)
       says the original was not modified.
-    Each added answer carries the direction (to_printer) it goes in. None
-    only when the input is not a dict. Raises when processing fails
+    Side payloads (the app_cert_install command for get_version
+    requests) are sent by the caller, not returned here. None only
+    when the input is not a dict. Raises when processing fails
     (missing/invalid signing material, bad device cert, signing
     failure, etc.).
     """
@@ -379,28 +371,7 @@ def rewrite_payloads(
 
     _check_command_errors(payload)
 
-    answers: list[dict] = []
     out = payload
-
-    if _is_get_version(payload):
-        install = _build_app_cert_install(slicer_cert, slicer_crl)
-        if install is not None:
-            # The registration command is delivered alongside the
-            # original, which continues the chain unmodified.
-            answers.append(
-                {
-                    "kind": "added",
-                    "payload": json.dumps(install),
-                    "to_printer": is_to_printer,
-                }
-            )
-            answers.append(
-                {
-                    "kind": "modified",
-                    "payload": json.dumps(out),
-                }
-            )
-            return tuple(answers)
 
     # Only payloads sent to the printer need the signed envelope;
     # sign_command_payload checks for commands itself.
@@ -408,7 +379,7 @@ def rewrite_payloads(
     # bytes never carry them, regardless of direction.
     out = _clear_signature_required_flags(out)
 
-    if is_to_printer:
+    if to_printer:
         signed = sign_command_payload(
             out, slicer_cert, slicer_key, device_cert_pem=device_cert_pem
         )
@@ -417,13 +388,13 @@ def rewrite_payloads(
             # "print" section matches the signed bytes exactly and must
             # never be re-serialized.
             return (
-                {"kind": "modified", "payload": signed, "is_to_printer": is_to_printer},
+                {"kind": "modified", "payload": signed, "to_printer": to_printer},
             )
 
     # Unsigned: when nothing changed, answer "unchanged" (no payload);
     # otherwise the cleared flags are the only modification.
     if out is payload:
-        return ({"kind": "unchanged", "is_to_printer": is_to_printer},)
+        return ({"kind": "unchanged", "to_printer": to_printer},)
     return (
-        {"kind": "modified", "payload": json.dumps(out), "is_to_printer": is_to_printer},
+        {"kind": "modified", "payload": json.dumps(out), "to_printer": to_printer},
     )

@@ -80,11 +80,90 @@ def env(init_mod, rsa_material):
     return init_mod, const_mod, entry_data, cert_pem
 
 
+class _FakeServices:
+    """Mirrors hass.services so async_call routes to the fake capture."""
+
+    def __init__(self, hass):
+        self._hass = hass
+
+    async def async_call(self, domain, service, service_data=None, **kwargs):
+        self._hass.service_calls.append((domain, service, service_data))
+
+
+class TestGetVersionSendJson:
+    @pytest.mark.asyncio
+    async def test_handler_sends_cert_install_via_send_json(self, init_mod, env):
+        _, const, entry_data, cert_pem = env
+        hass = FakeHass()
+        hass.services = _FakeServices(hass)
+        entry = types.SimpleNamespace(entry_id="e1", data=entry_data)
+
+        async def fake_add_executor_job(fn, *args):
+            return fn(*args)
+
+        hass.async_add_executor_job = fake_add_executor_job
+        registered = []
+        hass.services.async_register = (
+            lambda domain, service, handler, **kw: registered.append(handler)
+        )
+        await init_mod.async_setup_entry(hass, entry)
+        handler = registered[0]
+
+        request = json.dumps({"info": {"sequence_id": "0", "command": "get_version"}})
+        out = await handler(
+            types.SimpleNamespace(
+                data={const.ATTR_PAYLOAD: request, const.ATTR_SERIAL: "SERIAL_A"}
+            )
+        )
+
+        assert out == {"payloads": [{"kind": "unchanged", "to_printer": True}]}
+        assert len(hass.service_calls) == 1
+        domain, service, data = hass.service_calls[0]
+        assert domain == "bambu_lab"
+        assert service == const.SERVICE_SEND_JSON
+        assert data[const.ATTR_SERIAL] == "SERIAL_A"
+        install = json.loads(data[const.ATTR_PAYLOAD])
+        assert install["security"]["command"] == "app_cert_install"
+        assert install["security"]["app_cert"] == cert_pem
+
+    @pytest.mark.asyncio
+    async def test_handler_sends_nothing_for_normal_payload(self, init_mod, env):
+        _, const, entry_data, _ = env
+        hass = FakeHass()
+        hass.services = _FakeServices(hass)
+        entry = types.SimpleNamespace(entry_id="e1", data=entry_data)
+
+        async def fake_add_executor_job(fn, *args):
+            return fn(*args)
+
+        hass.async_add_executor_job = fake_add_executor_job
+        registered = []
+        hass.services.async_register = (
+            lambda domain, service, handler, **kw: registered.append(handler)
+        )
+        await init_mod.async_setup_entry(hass, entry)
+        handler = registered[0]
+
+        command = json.dumps({"print": {"command": "some_report"}})
+        out = await handler(
+            types.SimpleNamespace(
+                data={
+                    const.ATTR_PAYLOAD: command,
+                    const.ATTR_SERIAL: "SERIAL_A",
+                    const.ATTR_TO_PRINTER: False,
+                }
+            )
+        )
+        assert out == {"payloads": [{"kind": "unchanged", "to_printer": False}]}
+        assert hass.service_calls == []
+
+
 class FakeHass:
     """Minimal hass stand-in exposing only the data dict."""
 
     def __init__(self):
         self.data = {}
+        self.service_calls = []
 
 
 def _cert_install_report(cert_pem):
@@ -119,8 +198,8 @@ class TestRewritePayloadSyncSerialKeying:
 
     def test_cert_captured_from_printer_usable_for_commands(self, init_mod, env, signing_mod):
         # Regression: the app_cert_install report arrives FROM the printer
-        # (is_to_printer=False) while the commands needing its cert go TO
-        # it (is_to_printer=True); the key must not include the direction.
+        # (to_printer=False) while the commands needing its cert go TO
+        # it (to_printer=True); the key must not include the direction.
         _, const, entry_data, cert_pem = env
         hass = FakeHass()
         init_mod.rewrite_payload_sync(

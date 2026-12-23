@@ -12,9 +12,14 @@ CONF_SLICER_CRL = "slicer_crl"
 # Service identifiers
 SERVICE_REWRITE_JSON = "bambu_lab_process_mqtt_payload"
 
+# Service of the printer integration used to send payloads that must not
+# join the rewrite chain (the app_cert_install command for get_version
+# requests).
+SERVICE_SEND_JSON = "send_json"
+
 # Service call fields
 ATTR_PAYLOAD = "payload"
-ATTR_IS_TO_PRINTER = "is_to_printer"
+ATTR_TO_PRINTER = "to_printer"
 ATTR_SERIAL = "serial"
 
 # Key under hass.data[DOMAIN] holding the direct synchronous rewrite

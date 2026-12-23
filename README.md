@@ -42,10 +42,10 @@ Call the service with a JSON string:
 service: bambu_mqtt_proxy.bambu_lab_process_mqtt_payload
 data:
   payload: '{"print": {"command": "start", "url": "ftp://..."}}'
-  is_to_printer: true
+  to_printer: true
 ```
 
-The service returns a response dict with a `payloads` key: a list of answers, each with `kind` (`"modified"`, `"added"`, or `"unchanged"`), the JSON string `payload`, and the `is_to_printer` direction flag. `"modified"` answers continue the chain as the in-flight payload; `"added"` answers are delivered alongside the printer without joining the chain. An empty or missing `payloads` list means the proxy declined to modify the payload, so the original is used as-is. If the call cannot be processed, `payloads` is `null` and the error is logged.
+The service returns a response dict with a `payloads` key: a list of answers, each with `kind` (`"modified"`, `"added"`, or `"unchanged"`), the JSON string `payload`, and the `to_printer` direction flag. `"modified"` answers continue the chain as the in-flight payload; `"added"` answers are delivered alongside the printer without joining the chain. An empty or missing `payloads` list means the proxy declined to modify the payload, so the original is used as-is. If the call cannot be processed, `payloads` is `null` and the error is logged.
 
 ### Example: get_version request
 
