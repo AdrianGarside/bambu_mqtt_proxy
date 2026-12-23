@@ -15,6 +15,7 @@ SERVICE_REWRITE_JSON = "bambu_lab_process_mqtt_payload"
 # Service call fields
 ATTR_PAYLOAD = "payload"
 ATTR_IS_TO_PRINTER = "is_to_printer"
+ATTR_SERIAL = "serial"
 
 # Key under hass.data[DOMAIN] holding the direct synchronous rewrite
 # callable for callers already on the event loop thread (a service call
@@ -22,10 +23,12 @@ ATTR_IS_TO_PRINTER = "is_to_printer"
 # waiting for a coroutine that must run on it).
 DATA_REWRITE_SYNC = "rewrite_sync"
 
-# Key under hass.data[DOMAIN] holding the current printer device cert PEM,
-# captured from app_cert_install reports (see device_cert.py). Its public
-# key encrypts command arguments (param/url -> *_enc).
-DATA_DEVICE_CERT_PEM = "device_cert_pem"
+# Key under hass.data[DOMAIN] holding printer device cert PEMs captured
+# from app_cert_install reports (see device_cert.py), keyed by printer
+# serial. Reports arrive FROM the printer and commands go TO it, so the
+# key must not include the call direction. Each printer's cert public key
+# encrypts its own command arguments (param/url -> *_enc).
+DATA_DEVICE_CERTS = "device_certs"
 
 
 

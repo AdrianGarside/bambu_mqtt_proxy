@@ -41,6 +41,10 @@
           "name": "Payload",
           "description": "The JSON payload to rewrite."
         },
+        "serial": {
+          "name": "Serial",
+          "description": "The printer serial; keys the captured device certificate so each printer's commands are encrypted with its own key."
+        },
         "is_to_printer": {
           "name": "To printer",
           "description": "True when the payload is going to the printer (signed); false when it came from the printer."

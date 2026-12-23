@@ -28,10 +28,11 @@ from homeassistant.helpers.typing import ConfigType
 from .const import (
     ATTR_IS_TO_PRINTER,
     ATTR_PAYLOAD,
+    ATTR_SERIAL,
     CONF_SLICER_CERT,
     CONF_SLICER_CRL,
     CONF_SLICER_KEY,
-    DATA_DEVICE_CERT_PEM,
+    DATA_DEVICE_CERTS,
     DATA_REWRITE_SYNC,
     DOMAIN,
     SERVICE_REWRITE_JSON,
@@ -46,6 +47,7 @@ PLATFORMS: list[Platform] = []
 SERVICE_REWRITE_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_PAYLOAD): cv.string,
+        vol.Required(ATTR_SERIAL): cv.string,
         vol.Optional(ATTR_IS_TO_PRINTER, default=True): cv.boolean,
     }
 )
@@ -55,6 +57,7 @@ def rewrite_payload_sync(
     hass: HomeAssistant,
     entry_data: dict[str, Any],
     payload_str: str,
+    serial: str,
     is_to_printer: bool,
 ) -> ServiceResponse:
     """Perform the rewrite for one service call.
@@ -69,8 +72,9 @@ def rewrite_payload_sync(
     cert = entry_data.get(CONF_SLICER_CERT, "")
     key = entry_data.get(CONF_SLICER_KEY, "")
     crl = entry_data.get(CONF_SLICER_CRL, "")
-    domain_data = hass.data.get(DOMAIN, {})
-    device_cert_pem = domain_data.get(DATA_DEVICE_CERT_PEM)
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    certs = domain_data.setdefault(DATA_DEVICE_CERTS, {})
+    device_cert_pem = certs.get(serial)
 
     # Missing signing material is an error: log it to HA and raise.
     if not cert and not key:
@@ -81,7 +85,9 @@ def rewrite_payload_sync(
     payload: dict[str, Any] = json.loads(payload_str)
 
     # Capture the printer's device certificate from app_cert_install
-    # reports so subsequent command payloads can encrypt param/url.
+    # reports, keyed by printer serial (the report arrives from the
+    # printer while the commands needing the cert go to it, so the key
+    # must not include the call direction).
     cert_pem = extract_device_cert_pem(payload)
     if cert_pem is not None:
         try:
@@ -90,7 +96,7 @@ def rewrite_payload_sync(
             LOGGER.error("app_cert_install report has an unusable printer_cert: %s", err)
         else:
             device_cert_pem = cert_pem
-            domain_data[DATA_DEVICE_CERT_PEM] = cert_pem
+            certs[serial] = cert_pem
 
     answers = rewrite_payloads(
         payload,
@@ -135,6 +141,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass,
             entry.data,
             call.data[ATTR_PAYLOAD],
+            call.data[ATTR_SERIAL],
             call.data.get(ATTR_IS_TO_PRINTER, True),
         )
 
@@ -149,8 +156,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Direct callable for consumers already running on the event loop
     # thread: a service call from there would deadlock (the caller blocks
     # the loop while waiting for a coroutine that must run on it).
-    hass.data[DOMAIN][DATA_REWRITE_SYNC] = lambda payload_str, is_to_printer: (
-        rewrite_payload_sync(hass, entry.data, payload_str, is_to_printer)
+    hass.data[DOMAIN][DATA_REWRITE_SYNC] = lambda payload_str, serial, is_to_printer: (
+        rewrite_payload_sync(hass, entry.data, payload_str, serial, is_to_printer)
     )
 
     return True

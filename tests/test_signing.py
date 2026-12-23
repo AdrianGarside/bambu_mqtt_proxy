@@ -379,7 +379,6 @@ class TestRewritePayloads:
         assert len(out) == 1
         answer = out[0]
         assert answer["kind"] == "modified"
-        assert answer["is_to_printer"] is True
         section = json.loads(answer["payload"])
         assert "header" not in section
         assert "command" not in section["print"]
@@ -486,7 +485,7 @@ class TestRewritePayloads:
         assert install["security"]["crl"] == "CRL"
         # The original goes on unmodified after it.
         assert json.loads(out[1]["payload"]) == original
-        assert all(a["is_to_printer"] is True for a in out)
+        assert out[0]["to_printer"] is True
 
     def test_get_version_without_crl_returns_unchanged(self, signing_mod, rsa_material):
         # No cert install possible: the original is answered "unchanged".

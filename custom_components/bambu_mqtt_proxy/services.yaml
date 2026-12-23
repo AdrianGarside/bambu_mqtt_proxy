@@ -11,6 +11,11 @@ bambu_lab_process_mqtt_payload:
         text:
           multiline: true
       example: '{"print": {"command": "gcode_line", "param": "M105"}}'
+    serial:
+      required: true
+      selector:
+        text:
+      example: "01P00A0000000001"
     is_to_printer:
       required: false
       default: true

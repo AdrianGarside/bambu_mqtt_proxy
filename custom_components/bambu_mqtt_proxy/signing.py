@@ -250,14 +250,10 @@ def maybe_sign(
     #msg = {"print":{"command":"pause","sequence_id":"2"}}
  
     try:
-        LOGGER.info(f"ORIGINAL CONTENT: {msg}")
-        LOGGER.info(f"DEVICE KEY: {device_key}")
         if device_key is not None and "print" in msg:
             for field in PRINT_FIELDS_TO_ENCRYPT:
-                LOGGER.info(f"TESTING FIELD: {field}")
                 if field in msg["print"]:
                     field_bytes = msg["print"][field].encode("utf-8")
-                    LOGGER.info(f"Encrypting: {field}")
                     msg["print"][field + "_enc"] = _rsa_pkcs1v15_encrypt_b64(
                         device_key, field_bytes
                     )
@@ -288,7 +284,6 @@ def maybe_sign(
         }
         header_text = json.dumps(header, separators=(",", ":"), ensure_ascii=False)
         ret = '{"header":' + header_text + ',"print":' + to_sign[len('{"print":'):]
-        LOGGER.info(f"Modified content = {ret}")
         return ret
     except Exception as e:
         LOGGER.error(
