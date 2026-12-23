@@ -87,6 +87,7 @@ def rewrite_payload_sync(
         except Exception as err:  # noqa: BLE001
             LOGGER.error("app_cert_install report has an unusable printer_cert: %s", err)
         else:
+            #LOGGER.info(f"GOT DEVICE CERT: {cert_pem}")
             device_cert_pem = cert_pem
             domain_data[DATA_DEVICE_CERT_PEM] = cert_pem
 

@@ -210,7 +210,7 @@ def _inject_app_cert_install(msg: dict, slicer_cert: str, slicer_crl: str) -> di
         install["security"]["crl"] = slicer_crl
         # Don't clobber an existing security block; only add if absent.
         msg.setdefault("security", install["security"])
-        LOGGER.debug("INJECTING APP_CERT_INSTALL: %s", msg)
+        #LOGGER.info("INJECTING APP_CERT_INSTALL: %s", msg)
     return msg
 
 
@@ -237,6 +237,8 @@ def maybe_sign(
             "maybe_sign: device_key is None; argument encryption unavailable"
         )
 
+    #msg = {"print":{"command":"pause","sequence_id":"2"}}
+ 
     try:
         if device_key is not None and "print" in msg:
             for field in PRINT_FIELDS_TO_ENCRYPT:
@@ -245,9 +247,20 @@ def maybe_sign(
                     msg["print"][field + "_enc"] = _rsa_pkcs1v15_encrypt_b64(
                         device_key, field_bytes
                     )
+                    del msg["print"][field]
 
-        print_dump = json.dumps(msg["print"])
-        to_sign = '{ "print": ' + print_dump + "}"
+        import itertools
+        _sequence_counter = itertools.count(2000)
+        if "print" in msg and isinstance(msg["print"], dict):
+            msg["print"]["sequence_id"] = str(next(_sequence_counter))
+
+        print_dump = json.dumps(
+            msg["print"],
+            separators=(",", ":"),
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        to_sign = '{"print":' + print_dump + "}"
         to_sign_bytes = to_sign.encode("utf-8")
 
         signature = key.sign(to_sign_bytes, padding.PKCS1v15(), hashes.SHA256())
@@ -255,16 +268,17 @@ def maybe_sign(
 
         # Build the envelope with a fixed key order matching the reference
         # implementation so the signed 'print' section stays byte-identical.
-        return {
-            "header": {
-                "cert_id": cert_id,
-                "payload_len": len(to_sign_bytes),
-                "sign_alg": SIGN_ALG,
-                "sign_string": sig_b64,
-                "sign_ver": SIGN_VER,
-            },
-            "print": json.loads(print_dump),
+        header = {
+            "cert_id": cert_id,
+            "payload_len": len(to_sign_bytes),
+            "sign_alg": SIGN_ALG,
+            "sign_string": sig_b64,
+            "sign_ver": SIGN_VER,
         }
+        header_text = json.dumps(header, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+        ret = '{"header":' + header_text + ',"print":' + print_dump + "}"
+        #LOGGER.info(f"Modified content = {ret}")
+        return ret
     except Exception as e:
         LOGGER.error(
             "Failed to sign print payload, sending unsigned: %s %s", type(e), e
