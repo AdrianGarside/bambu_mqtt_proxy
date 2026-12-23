@@ -59,11 +59,12 @@ def rewrite_payload_sync(
 ) -> ServiceResponse:
     """Perform the rewrite for one service call.
 
-    Returns {"payloads": [{"payload": ..., "is_to_printer": ...}, ...]}:
-    each answer says where it goes, is_to_printer True to the printer,
-    False as if the printer had sent it. Returns {"payloads": None} when
-    nothing needed to change; raises when processing fails (the caller
-    catches and keeps the original payload).
+    Returns {"payloads": [{"kind": ..., "payload": ..., "is_to_printer":
+    ...}, ...]} where kind is "modified" (continues the chain), "added"
+    (delivered alongside, never travels down the chain), or "unchanged"
+    (no payload key; the original was not modified); each answer
+    carries the direction it goes in. Raises when processing fails (the
+    caller catches and keeps the original payload).
     """
     cert = entry_data.get(CONF_SLICER_CERT, "")
     key = entry_data.get(CONF_SLICER_KEY, "")
@@ -118,11 +119,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def handle_rewrite_json(call: ServiceCall) -> ServiceResponse:
         """Handle the rewrite_json service call.
 
-        Returns {"payloads": [{"payload": ..., "is_to_printer": ...}]}:
-        each answer says where it goes, is_to_printer True to the printer,
-        False as if the printer had sent it. "payloads": None means the
-        input needed no change. Processing errors raise; the caller
-        catches and keeps the original payload unchanged.
+        Returns {"payloads": [{"kind": ..., "payload": ..., "is_to_printer":
+        ...}, ...]} where kind is "modified" (continues the chain),
+        "added" (delivered alongside, never travels down the chain), or
+        "unchanged" (no payload key; the original was not modified).
+        Processing errors raise; the caller catches and keeps the
+        original payload unchanged.
 
         The work runs in a worker thread: cert/key parsing and RSA
         signing must never hold the event loop, which time-boxed callers

@@ -10,8 +10,7 @@ CONF_SLICER_KEY = "slicer_key"
 CONF_SLICER_CRL = "slicer_crl"
 
 # Service identifiers
-SERVICE_REWRITE_JSON = "rewrite_json"
-WS_TYPE_REWRITE_JSON = "bambu_mqtt_proxy/rewrite_json"
+SERVICE_REWRITE_JSON = "bambu_lab_process_mqtt_payload"
 
 # Service call fields
 ATTR_PAYLOAD = "payload"

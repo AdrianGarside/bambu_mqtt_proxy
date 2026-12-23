@@ -247,18 +247,17 @@ def maybe_sign(
     if key is None or not cert_id or not _is_print_payload(msg):
         return msg
 
-    if device_key is None:
-        LOGGER.debug(
-            "maybe_sign: device_key is None; argument encryption unavailable"
-        )
-
     #msg = {"print":{"command":"pause","sequence_id":"2"}}
  
     try:
+        LOGGER.info(f"ORIGINAL CONTENT: {msg}")
+        LOGGER.info(f"DEVICE KEY: {device_key}")
         if device_key is not None and "print" in msg:
             for field in PRINT_FIELDS_TO_ENCRYPT:
+                LOGGER.info(f"TESTING FIELD: {field}")
                 if field in msg["print"]:
                     field_bytes = msg["print"][field].encode("utf-8")
+                    LOGGER.info(f"Encrypting: {field}")
                     msg["print"][field + "_enc"] = _rsa_pkcs1v15_encrypt_b64(
                         device_key, field_bytes
                     )
@@ -289,7 +288,7 @@ def maybe_sign(
         }
         header_text = json.dumps(header, separators=(",", ":"), ensure_ascii=False)
         ret = '{"header":' + header_text + ',"print":' + to_sign[len('{"print":'):]
-        #LOGGER.info(f"Modified content = {ret}")
+        LOGGER.info(f"Modified content = {ret}")
         return ret
     except Exception as e:
         LOGGER.error(
@@ -330,6 +329,9 @@ def sign_command_payload(
     device_key = (
         public_key_from_cert_pem(device_cert_pem) if device_cert_pem else None
     )
+    if device_key is None:
+        LOGGER.error("Unable to retrieve the device certificate, cannot encrypt payloads.")
+        raise ValueError("Unable to retrieve device certificate")
     return maybe_sign(msg, cert_id, signing_key, device_key=device_key)
 
 
@@ -354,8 +356,8 @@ def rewrite_payloads(
     """Rewrite one payload into one or more payloads to publish.
 
     1. When the payload is a get_version request, the app-cert
-       registration command is returned as its own payload BEFORE the
-       (unmodified) original, so both reach the printer.
+       registration command is emitted as an "added" answer alongside
+       the original, which continues the chain as "modified".
     2. When is_to_printer is set, payloads carrying print control
        commands (fan speed, gcode lines, pushmsg, etc.) are signed;
        payloads received from the printer are never signed.
@@ -363,12 +365,18 @@ def rewrite_payloads(
        when the payload carries them.
     4. Log printer command failures (err_code/result) as HA errors.
 
-    Returns a tuple of answer dicts {"payload": <str>, "is_to_printer":
-    <input direction>} in emission order, so a caller relaying the
-    answers keeps each payload's destination. None when nothing needs to
-    change (no cert install to emit, nothing to sign, no flags to
-    clear). Raises when processing fails (missing/invalid signing
-    material, bad device cert, signing failure, etc.).
+    Returns a tuple of answer dicts in emission order:
+    - {"kind": "modified", "payload": <str>}
+      continues the chain with the rewritten payload,
+    - {"kind": "added", "payload": <str>, "to_printer": <bool>}
+      is delivered alongside the payload but never travels down the
+      chain,
+    - {"kind": "unchanged"} (no payload key)
+      says the original was not modified.
+    Each added answer carries the direction (to_printer) it goes in. None
+    only when the input is not a dict. Raises when processing fails
+    (missing/invalid signing material, bad device cert, signing
+    failure, etc.).
     """
     if not isinstance(payload, dict):
         LOGGER.error("Payload is not a dict")
@@ -382,13 +390,20 @@ def rewrite_payloads(
     if _is_get_version(payload):
         install = _build_app_cert_install(slicer_cert, slicer_crl)
         if install is not None:
-            # The registration command goes out as its own payload
-            # BEFORE the (unmodified) original, so both reach the printer.
+            # The registration command is delivered alongside the
+            # original, which continues the chain unmodified.
             answers.append(
-                {"payload": json.dumps(install), "is_to_printer": is_to_printer}
+                {
+                    "kind": "added",
+                    "payload": json.dumps(install),
+                    "to_printer": is_to_printer,
+                }
             )
             answers.append(
-                {"payload": json.dumps(out), "is_to_printer": is_to_printer}
+                {
+                    "kind": "modified",
+                    "payload": json.dumps(out),
+                }
             )
             return tuple(answers)
 
@@ -406,10 +421,14 @@ def rewrite_payloads(
             # A literal wire string only appears from signing; its
             # "print" section matches the signed bytes exactly and must
             # never be re-serialized.
-            return ({"payload": signed, "is_to_printer": is_to_printer},)
+            return (
+                {"kind": "modified", "payload": signed, "is_to_printer": is_to_printer},
+            )
 
-    # Unsigned: emit only when the flags were cleared; otherwise the
-    # payload would go out byte-identical to the input.
+    # Unsigned: when nothing changed, answer "unchanged" (no payload);
+    # otherwise the cleared flags are the only modification.
     if out is payload:
-        return None
-    return ({"payload": json.dumps(out), "is_to_printer": is_to_printer},)
+        return ({"kind": "unchanged", "is_to_printer": is_to_printer},)
+    return (
+        {"kind": "modified", "payload": json.dumps(out), "is_to_printer": is_to_printer},
+    )

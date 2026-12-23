@@ -1,4 +1,4 @@
-rewrite_json:
+bambu_lab_process_mqtt_payload:
   name: Rewrite JSON
   description: >
     Rewrite, sign, and encrypt an MQTT payload for a Bambu printer.

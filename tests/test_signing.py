@@ -230,9 +230,9 @@ class TestMaybeSign:
         )
         header, to_sign_bytes = _signed_bytes(signing_mod, wire)
         section = json.loads(to_sign_bytes[len(b'{"print":') : -1])
-        # The encrypted field replaces the plaintext param.
+        # The encrypted param is added alongside the plaintext one.
         assert "param_enc" in section
-        assert "param" not in section
+        assert section["param"] == "M106 P10 S0\n"
         # The signature covers the exact signed bytes.
         key.public_key().verify(
             base64.b64decode(header["sign_string"]),
@@ -298,7 +298,8 @@ class TestSignCommandPayload:
     def test_command_signed(self, signing_mod, rsa_material):
         cert_pem, key_pem = rsa_material
         out = signing_mod.sign_command_payload(
-            {"print": {"command": "fan_speed_set"}}, cert_pem, key_pem
+            {"print": {"command": "fan_speed_set"}}, cert_pem, key_pem,
+            device_cert_pem=cert_pem,
         )
         assert isinstance(out, str)
         header, _ = _parse_envelope(signing_mod, out)
@@ -377,6 +378,7 @@ class TestRewritePayloads:
         )
         assert len(out) == 1
         answer = out[0]
+        assert answer["kind"] == "modified"
         assert answer["is_to_printer"] is True
         section = json.loads(answer["payload"])
         assert "header" not in section
@@ -392,6 +394,7 @@ class TestRewritePayloads:
             cert_pem,
             key_pem,
             "",
+            device_cert_pem=cert_pem,
         )
         assert len(out) == 1
         header, to_sign_bytes = _signed_bytes(signing_mod, out[0]["payload"])
@@ -406,6 +409,7 @@ class TestRewritePayloads:
             cert_pem,
             key_pem,
             "",
+            device_cert_pem=cert_pem,
         )
         assert len(out) == 1
         wire = out[0]["payload"]
@@ -438,13 +442,14 @@ class TestRewritePayloads:
                 {"print": {"command": "fan_speed_set"}}, cert_pem, "", ""
             )
 
-    def test_received_command_payload_unchanged_returns_none(self, signing_mod):
+    def test_received_command_payload_unchanged_returns_unchanged_answer(self, signing_mod):
         # Received payloads are never signed; without flags to clear
-        # nothing changes, so no answers.
+        # nothing changes, so the original is answered as "unchanged".
         payload = {"print": {"command": "some_report"}}
-        assert signing_mod.rewrite_payloads(
+        out = signing_mod.rewrite_payloads(
             payload, "", "", "", is_to_printer=False
-        ) is None
+        )
+        assert out == ({"kind": "unchanged", "is_to_printer": False},)
 
     def test_received_command_payload_broken_material_ok(self, signing_mod):
         # Received payloads never touch signing material, so broken
@@ -458,10 +463,11 @@ class TestRewritePayloads:
         )
 
     def test_status_push_no_material_no_change(self, signing_mod):
-        # Nothing to sign, no flags set: nothing changed, no answers.
-        assert signing_mod.rewrite_payloads(
+        # Nothing to sign, no flags set: the original is "unchanged".
+        out = signing_mod.rewrite_payloads(
             {"print": {"fun": "10000000"}}, "", "", ""
-        ) is None
+        )
+        assert out == ({"kind": "unchanged", "is_to_printer": True},)
 
     def test_get_version_returns_cert_install_then_original(self, signing_mod, rsa_material):
         cert_pem, key_pem = rsa_material
@@ -470,8 +476,10 @@ class TestRewritePayloads:
             original, cert_pem, key_pem, "CRL"
         )
         assert len(out) == 2
-        # The registration command is its own payload, emitted BEFORE
-        # the original.
+        # The registration command is delivered alongside the original,
+        # which continues the chain unmodified.
+        assert out[0]["kind"] == "added"
+        assert out[1]["kind"] == "modified"
         install = json.loads(out[0]["payload"])
         assert install["security"]["command"] == "app_cert_install"
         assert install["security"]["app_cert"] == cert_pem
@@ -480,22 +488,24 @@ class TestRewritePayloads:
         assert json.loads(out[1]["payload"]) == original
         assert all(a["is_to_printer"] is True for a in out)
 
-    def test_get_version_without_crl_returns_none(self, signing_mod, rsa_material):
-        # No cert install possible: nothing needs to change, so no answers.
+    def test_get_version_without_crl_returns_unchanged(self, signing_mod, rsa_material):
+        # No cert install possible: the original is answered "unchanged".
         cert_pem, key_pem = rsa_material
         original = {"info": {"sequence_id": "0", "command": "get_version"}}
-        assert signing_mod.rewrite_payloads(
+        out = signing_mod.rewrite_payloads(
             original, cert_pem, key_pem, ""
-        ) is None
+        )
+        assert out == ({"kind": "unchanged", "is_to_printer": True},)
 
     def test_non_dict_payload_passthrough(self, signing_mod, rsa_material):
-        # Not a dict: no print section, no changes, no answers.
+        # Not a dict: declined (None), the original goes on as-is.
         cert_pem, key_pem = rsa_material
         assert signing_mod.rewrite_payloads("junk", cert_pem, key_pem, "") is None
 
     def test_passthrough_without_material(self, signing_mod):
         payload = {"foo": 1}
-        assert signing_mod.rewrite_payloads(payload, "", "", "") is None
+        out = signing_mod.rewrite_payloads(payload, "", "", "")
+        assert out == ({"kind": "unchanged", "is_to_printer": True},)
 
 
 class TestCommandErrorLogging:
@@ -517,7 +527,7 @@ class TestCommandErrorLogging:
             out = signing_mod.rewrite_payloads(
                 payload, "", "", "", is_to_printer=False
             )
-        assert out is None  # nothing changed, but the failure was logged
+        assert out[0]["kind"] == "unchanged"  # nothing changed, but the failure was logged
         assert any(
             "set_fan" in r.getMessage()
             and "fan blocked" in r.getMessage()
