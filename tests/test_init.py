@@ -116,7 +116,7 @@ class TestGetVersionSendJson:
             )
         )
 
-        assert out == {"payloads": [{"kind": "unchanged", "to_printer": True}]}
+        assert out == {"payload": None}
         assert len(hass.service_calls) == 1
         domain, service, data = hass.service_calls[0]
         assert domain == "bambu_lab"
@@ -154,7 +154,7 @@ class TestGetVersionSendJson:
                 }
             )
         )
-        assert out == {"payloads": [{"kind": "unchanged", "to_printer": False}]}
+        assert out == {"payload": None}
         assert hass.service_calls == []
 
 
@@ -209,9 +209,8 @@ class TestRewritePayloadSyncSerialKeying:
 
         command = json.dumps({"print": {"command": "gcode_line", "param": "M105"}})
         out = init_mod.rewrite_payload_sync(hass, entry_data, command, "SERIAL_A", True)
-        answer = out["payloads"][0]
-        assert answer["kind"] == "modified"
-        _, to_sign_bytes = _signed_bytes(signing_mod, answer["payload"])
+        assert out["payload"] is not None
+        _, to_sign_bytes = _signed_bytes(signing_mod, out["payload"])
         section = json.loads(to_sign_bytes[len(b'{"print":') : -1])
         assert "param_enc" in section
 

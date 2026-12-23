@@ -62,11 +62,10 @@ def rewrite_payload_sync(
 ) -> ServiceResponse:
     """Rewrite one payload: the decision to modify it or not.
 
-    Returns {"payloads": [{"kind": ..., "payload": ..., "to_printer":
-    ...}]} with a single entry: kind is "modified" (the rewritten
-    payload continues the chain) or "unchanged" (no payload key; the
-    original was not modified). Raises when processing fails (the
-    caller catches and keeps the original payload).
+    Returns {"payload": <str>} with the rewritten payload when it was
+    modified, {"payload": None} when the original should be used
+    unchanged. Raises when processing fails (the caller catches and
+    keeps the original payload).
     """
     cert = entry_data.get(CONF_SLICER_CERT, "")
     key = entry_data.get(CONF_SLICER_KEY, "")
@@ -96,9 +95,8 @@ def rewrite_payload_sync(
         else:
             device_cert_pem = cert_pem
             certs[serial] = cert_pem
-            LOGGER.info(f"GOT {serial} CERT OF {cert_pem}")
 
-    answers = rewrite_payloads(
+    payload_str_out = rewrite_payloads(
         payload,
         slicer_cert=cert,
         slicer_key=key,
@@ -107,11 +105,7 @@ def rewrite_payload_sync(
         to_printer=to_printer,
     )
 
-    # Serialize to a list: service responses cross the event loop via
-    # JSON-ish transport, and consumers check isinstance(answers, list).
-    return {
-        "payloads": [dict(a) for a in answers] if answers is not None else None
-    }
+    return {"payload": payload_str_out}
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -127,11 +121,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def handle_rewrite_json(call: ServiceCall) -> ServiceResponse:
         """Handle the rewrite_json service call.
 
-        Returns {"payloads": [{"kind": ..., "payload": ..., "to_printer":
-        ...}]} with a single entry: kind is "modified" (the rewritten
-        payload continues the chain) or "unchanged" (no payload key).
-        Processing errors raise; the caller catches and keeps the
-        original payload unchanged.
+        Returns {"payload": <str>} with the rewritten payload when it
+        was modified, {"payload": None} when the original should be
+        used unchanged. Processing errors raise; the caller catches
+        and keeps the original payload unchanged.
 
         On get_version requests the app-cert registration command is
         sent here, on the event loop, via the bambu_lab send_json

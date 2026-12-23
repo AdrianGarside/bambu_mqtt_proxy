@@ -2,10 +2,11 @@ bambu_lab_process_mqtt_payload:
   name: Rewrite JSON
   description: >
     Rewrite, sign, and encrypt an MQTT payload for a Bambu printer.
-    Returns {"payloads": [{"kind": "modified" or "unchanged",
-    "payload": ..., "to_printer": ...}, ...]}. On get_version requests
-    the app-cert registration command is sent directly to the printer
-    via the bambu_lab send_json service.
+    Returns {"payload": <str>} with the rewritten payload when it was
+    modified, {"payload": null} when the original should be used
+    unchanged. On get_version requests the app-cert registration
+    command is sent directly to the printer via the bambu_lab
+    send_json service.
   fields:
     payload:
       required: true

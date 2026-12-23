@@ -344,7 +344,7 @@ def rewrite_payloads(
     slicer_crl: str,
     device_cert_pem: str | None = None,
     to_printer: bool = True,
-) -> tuple[dict, ...] | None:
+) -> str | None:
     """Rewrite one payload into the rewritten payload to publish.
 
     1. When to_printer is set, payloads carrying print control
@@ -354,14 +354,10 @@ def rewrite_payloads(
        when the payload carries them.
     3. Log printer command failures (err_code/result) as HA errors.
 
-    Returns a one-element tuple holding the answer:
-    - {"kind": "modified", "payload": <str>}
-      continues the chain with the rewritten payload,
-    - {"kind": "unchanged"} (no payload key)
-      says the original was not modified.
-    Side payloads (the app_cert_install command for get_version
-    requests) are sent by the caller, not returned here. None only
-    when the input is not a dict. Raises when processing fails
+    Returns the rewritten payload as a string when it was modified,
+    None when the original should be used unchanged. Side payloads
+    (the app_cert_install command for get_version requests) are sent
+    by the caller, not returned here. Raises when processing fails
     (missing/invalid signing material, bad device cert, signing
     failure, etc.).
     """
@@ -387,14 +383,10 @@ def rewrite_payloads(
             # A literal wire string only appears from signing; its
             # "print" section matches the signed bytes exactly and must
             # never be re-serialized.
-            return (
-                {"kind": "modified", "payload": signed, "to_printer": to_printer},
-            )
+            return signed
 
-    # Unsigned: when nothing changed, answer "unchanged" (no payload);
+    # Unsigned: when nothing changed, the original is used as-is;
     # otherwise the cleared flags are the only modification.
     if out is payload:
-        return ({"kind": "unchanged", "to_printer": to_printer},)
-    return (
-        {"kind": "modified", "payload": json.dumps(out), "to_printer": to_printer},
-    )
+        return None
+    return json.dumps(out)
