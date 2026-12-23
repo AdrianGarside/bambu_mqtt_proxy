@@ -7,7 +7,7 @@ A Home Assistant custom integration that acts as a centralized signing proxy for
 This integration exposes a **service** (`bambu_mqtt_proxy.bambu_lab_process_mqtt_payload`) that other integrations can call with a JSON string. The service returns modified versions of that JSON with:
 
 1. **Signing-required signalling cleared** — the firmware signals MQTT signature requirements via bit fields: bit `0x20000000` of `print.fun` (hex) and bit `0x10` of `print.flag3` (the newer authorization control system). The proxy clears both bits so downstream consumers see the printer as not requiring signatures (the proxy signs on their behalf).
-2. **App cert registration injected** — when the payload contains a `get_version` request, the proxy automatically injects the `security.app_cert_install` command to register the app's certificate and CRL with the printer.
+2. **App cert registration sent** — when the payload contains a `get_version` request, the proxy sends the `security.app_cert_install` command to the printer (via the bambu_lab `send_json` service) to register the app's certificate and CRL.
 3. **Print payload signing** — messages whose first key is `print` are signed using the configured slicer certificate and private key (RSA-PKCS#1 v1.5 with SHA-256), and optional field encryption is applied using the printer's device certificate public key.
 
 ## Installation
@@ -27,12 +27,13 @@ This integration exposes a **service** (`bambu_mqtt_proxy.bambu_lab_process_mqtt
 
 1. Go to **Settings → Devices & Services → Integrations**.
 2. Click **Add Integration** and search for "Bambu MQTT Signing Proxy".
-3. Provide the following three certificate strings:
+3. Provide all three of the following three certificate:
    - **Slicer certificate** — the PEM-encoded app certificate (leaf or chain).
    - **Slicer private key** — the PEM-encoded RSA private key used for signing.
    - **Slicer CRL** — the PEM-encoded certificate revocation list.
+   These are Bambu's slicer certificates. **These are private credentials. This project does not ship them and gives no instructions on obtaining them** — you have to find or extract them yourself, and you alone are responsible for ensuring your use complies with the applicable terms and law.
 
-At least the certificate and private key must be provided for signing to work. The CRL is optional but recommended.
+All are required.
 
 ## Usage from other integrations
 
@@ -45,29 +46,24 @@ data:
   to_printer: true
 ```
 
-The service returns a response dict with a `payloads` key: a list of answers, each with `kind` (`"modified"`, `"added"`, or `"unchanged"`), the JSON string `payload`, and the `to_printer` direction flag. `"modified"` answers continue the chain as the in-flight payload; `"added"` answers are delivered alongside the printer without joining the chain. An empty or missing `payloads` list means the proxy declined to modify the payload, so the original is used as-is. If the call cannot be processed, `payloads` is `null` and the error is logged.
+The service takes a `payload` (JSON string), the printer `serial`, and an optional `to_printer` flag. It returns `{"payload": <str>}` with the rewritten payload when it was modified, or `{"payload": null}` when the original should be used unchanged. If the call cannot be processed, the service raises and the caller keeps the original payload.
 
 ### Example: get_version request
 
-If the input payload is:
-
-```json
-{"get_version": {"module": ["core"], "version": 1}}
-```
-
-And the slicer cert and CRL are configured, the output will include the app cert install command:
+If the input payload is a `get_version` request and the slicer cert and CRL are configured, the proxy sends the app cert install command to the printer via the bambu_lab `send_json` service before the request continues:
 
 ```json
 {
-  "get_version": {"module": ["core"], "version": 1},
   "security": {
     "command": "app_cert_install",
-    "sequence_id": "0",
+    "sequence_id": "2000",
     "app_cert": "<your cert PEM>",
     "crl": "<your CRL PEM>"
   }
 }
 ```
+
+The response is `{"payload": null}` — the `get_version` request itself is not modified.
 
 ## Dependencies
 
