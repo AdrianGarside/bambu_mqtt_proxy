@@ -69,6 +69,10 @@ The response is `{"payload": null}` — the `get_version` request itself is not 
 
 - `cryptography>=42.0.0` — for RSA signing, certificate parsing, and PKCS#1 v1.5 encryption.
 
+## Contributing
+
+If this integration is useful to you, you can [buy Adrian a coffee](https://Ko-fi.com/adriangarside).
+
 ## License
 
-MIT
+This project is licensed under the [MIT License](LICENSE).

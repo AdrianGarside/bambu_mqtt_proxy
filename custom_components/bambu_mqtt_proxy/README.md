@@ -8,7 +8,7 @@ Custom integration for Home Assistant that provides a centralized MQTT signing p
 - Strips signing-required flags from payloads
 - Injects app certificate registration on `get_version` requests
 - Signs `print` payloads using RSA-PKCS#1 v1.5 with SHA-256
-- Optional field encryption using the printer's device certificate
+- Encrypts required fields using the printer's device certificate
 
 ## Installation
 
