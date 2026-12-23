@@ -22,7 +22,7 @@ from .const import (
     DOMAIN,
 )
 
-_LOGGER = logging.getLogger(__name__)
+LOGGER = logging.getLogger(__name__)
 
 MULTILINE_TEXT_SELECTOR = selector.TextSelector(
     selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT, multiline=True)
@@ -127,7 +127,7 @@ class BambuMqttProxyConfigFlow(ConfigFlow, domain=DOMAIN):
             try:
                 await self.hass.config_entries.async_start_options_flow(entry)
             except Exception as err:  # noqa: BLE001
-                _LOGGER.warning(
+                LOGGER.warning(
                     "Could not start options flow for existing entry: %s", err
                 )
                 return self.async_abort(reason="single_instance_allowed")

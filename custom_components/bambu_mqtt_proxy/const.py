@@ -17,6 +17,17 @@ WS_TYPE_REWRITE_JSON = "bambu_mqtt_proxy/rewrite_json"
 ATTR_PAYLOAD = "payload"
 ATTR_IS_TO_PRINTER = "is_to_printer"
 
+# Key under hass.data[DOMAIN] holding the direct synchronous rewrite
+# callable for callers already on the event loop thread (a service call
+# from the loop thread would deadlock: the caller blocks the loop while
+# waiting for a coroutine that must run on it).
+DATA_REWRITE_SYNC = "rewrite_sync"
+
+# Key under hass.data[DOMAIN] holding the current printer device cert PEM,
+# captured from app_cert_install reports (see device_cert.py). Its public
+# key encrypts command arguments (param/url -> *_enc).
+DATA_DEVICE_CERT_PEM = "device_cert_pem"
+
 
 
 # Template used to register the app cert + CRL with the printer.
