@@ -1,0 +1,13 @@
+{
+  "domain": "bambu_mqtt_proxy",
+  "name": "Bambu MQTT Proxy",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/adrian/bambu_mqtt_proxy",
+  "integration_type": "service",
+  "issue_tracker": "https://github.com/adrian/bambu_mqtt_proxy/issues",
+  "iot_class": "local_polling",
+  "requirements": ["cryptography>=42.0.0"],
+  "version": "0.1.0"
+}

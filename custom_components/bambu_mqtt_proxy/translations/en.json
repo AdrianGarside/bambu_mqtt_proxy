@@ -1,0 +1,35 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Bambu MQTT Signing Proxy",
+        "description": "Provide the slicer certificate material used to sign MQTT payloads.",
+        "data": {
+          "slicer_cert": "Slicer certificate (PEM, optional):",
+          "slicer_key": "Slicer private key (PEM, optional):",
+          "slicer_crl": "Slicer CRL (PEM, optional):"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Only a single instance of this integration is allowed. Update the certificates via the existing entry's Configure option.",
+      "options_flow_opened": "An instance of this integration already exists. Its options flow has been opened for you to supply fresh certificates."
+    },
+    "error": {
+      "missing_material": "At least a slicer certificate or private key must be provided."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Bambu MQTT Signing Proxy certificates",
+        "description": "Supply fresh certificate material. Clearing a field removes the stored value.",
+        "data": {
+          "slicer_cert": "Slicer certificate (PEM):",
+          "slicer_key": "Slicer private key (PEM):",
+          "slicer_crl": "Slicer CRL (PEM):"
+        }
+      }
+    }
+  }
+}
