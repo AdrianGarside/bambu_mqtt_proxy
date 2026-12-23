@@ -66,6 +66,11 @@ class TestClearSignatureRequiredFlags:
         signing_mod._clear_signature_required_flags(payload)
         assert payload["print"]["fun"] == "20000000"
 
+    def test_unchanged_returns_same_object(self, signing_mod):
+        # Identity signals "nothing changed" to the caller.
+        payload = {"print": {"state": "RUNNING"}}
+        assert signing_mod._clear_signature_required_flags(payload) is payload
+
 
 # ---------------------------------------------------------------------------
 # Command detection
@@ -147,30 +152,63 @@ class TestPemHelpers:
 # ---------------------------------------------------------------------------
 
 
+def _parse_envelope(signing_mod, wire: str) -> tuple[dict, str]:
+    """Split a maybe_sign wire string back into (header, signed bytes).
+
+    maybe_sign returns a literal wire string: '{"header":<header>,"print":
+    <print_dump>}' built from the exact bytes that were signed. The
+    signed blob is '{"print":' + everything after the '{"header":...,'
+    separator, which already ends with the blob's closing brace.
+    """
+    prefix = '{"header":'
+    assert wire.startswith(prefix)
+    rest = wire[len(prefix):]
+    header, sep, print_part = rest.partition(',"print":')
+    assert sep, f"envelope without print section: {wire!r}"
+    return json.loads(header), '{"print":' + print_part
+
+
+def _signed_bytes(signing_mod, wire: str) -> tuple[dict, bytes]:
+    """Return (header, exact signed bytes) for a maybe_sign wire string."""
+    header, to_sign = _parse_envelope(signing_mod, wire)
+    return header, to_sign.encode("utf-8")
+
+
 class TestMaybeSign:
     def test_print_payload_signed(self, signing_mod, rsa_material):
         cert_pem, key_pem = rsa_material
         key = signing_mod.load_signing_key(key_pem)
         cert_id = signing_mod.cert_id_from_pem(cert_pem)
-        out = signing_mod.maybe_sign(
+        wire = signing_mod.maybe_sign(
             {"print": {"command": "fan_speed_set"}}, cert_id, key
         )
-        assert isinstance(out, dict)
-        assert set(out) == {"header", "print"}
-        header = out["header"]
+        assert isinstance(wire, str)
+        header, to_sign_bytes = _signed_bytes(signing_mod, wire)
         assert header["sign_alg"] == "RSA_SHA256"
         assert header["sign_ver"] == "v1.0"
         assert header["cert_id"] == cert_id
         assert header["sign_string"]
-        # The signature must verify against the reference byte form.
-        to_sign = '{ "print": ' + json.dumps(out["print"]) + "}"
+        # The signature must verify against the exact signed bytes.
         key.public_key().verify(
             base64.b64decode(header["sign_string"]),
-            to_sign.encode("utf-8"),
+            to_sign_bytes,
             padding.PKCS1v15(),
             hashes.SHA256(),
         )
-        assert header["payload_len"] == len(to_sign.encode("utf-8"))
+        assert header["payload_len"] == len(to_sign_bytes)
+
+    def test_print_section_matches_signed_bytes(self, signing_mod, rsa_material):
+        # The envelope's print section is exactly the signed print dump.
+        cert_pem, key_pem = rsa_material
+        key = signing_mod.load_signing_key(key_pem)
+        cert_id = signing_mod.cert_id_from_pem(cert_pem)
+        payload = {"print": {"command": "fan_speed_set"}}
+        wire = signing_mod.maybe_sign(payload, cert_id, key)
+        _, to_sign_bytes = _signed_bytes(signing_mod, wire)
+        section = json.loads(to_sign_bytes[len(b'{"print":') : -1])
+        assert section["command"] == "fan_speed_set"
+        # The envelope's print tail is the signed blob minus its prefix.
+        assert wire.endswith(to_sign_bytes.decode("utf-8")[len('{"print":'):])
 
     def test_no_key_passthrough(self, signing_mod, rsa_material):
         # key=None must pass the payload through unsigned.
@@ -184,20 +222,21 @@ class TestMaybeSign:
         key = signing_mod.load_signing_key(key_pem)
         cert_id = signing_mod.cert_id_from_pem(cert_pem)
         device_key = signing_mod.public_key_from_cert_pem(cert_pem)
-        out = signing_mod.maybe_sign(
+        wire = signing_mod.maybe_sign(
             {"print": {"command": "gcode_line", "param": "M106 P10 S0\n"}},
             cert_id,
             key,
             device_key=device_key,
         )
-        # The encrypted field is added; plaintext param is kept as-is.
-        assert "param_enc" in out["print"]
-        assert out["print"]["param"] == "M106 P10 S0\n"
-        # The signature covers the envelope including the *_enc field.
-        to_sign = '{ "print": ' + json.dumps(out["print"]) + "}"
+        header, to_sign_bytes = _signed_bytes(signing_mod, wire)
+        section = json.loads(to_sign_bytes[len(b'{"print":') : -1])
+        # The encrypted field replaces the plaintext param.
+        assert "param_enc" in section
+        assert "param" not in section
+        # The signature covers the exact signed bytes.
         key.public_key().verify(
-            base64.b64decode(out["header"]["sign_string"]),
-            to_sign.encode("utf-8"),
+            base64.b64decode(header["sign_string"]),
+            to_sign_bytes,
             padding.PKCS1v15(),
             hashes.SHA256(),
         )
@@ -215,7 +254,26 @@ class TestMaybeSign:
         out = signing_mod.maybe_sign(
             {"print": {"command": "fan_speed_set"}}, cert_id, Boom()
         )
-        assert out == {"print": {"command": "fan_speed_set"}}
+        # Unsigned pass-through: the payload dict, with whatever edits
+        # signing got as far as (e.g. a stamped sequence_id).
+        assert out["print"]["command"] == "fan_speed_set"
+        assert "header" not in out
+
+    def test_sequence_id_monotonic_across_calls(self, signing_mod, rsa_material):
+        # The printer treats a repeated sequence_id as a replay and fails
+        # verification, so the counter must span calls, not restart.
+        cert_pem, key_pem = rsa_material
+        key = signing_mod.load_signing_key(key_pem)
+        cert_id = signing_mod.cert_id_from_pem(cert_pem)
+        seq_ids = []
+        for _ in range(3):
+            wire = signing_mod.maybe_sign(
+                {"print": {"command": "gcode_line"}}, cert_id, key
+            )
+            _, to_sign_bytes = _signed_bytes(signing_mod, wire)
+            section = json.loads(to_sign_bytes[len(b'{"print":') : -1])
+            seq_ids.append(int(section["sequence_id"]))
+        assert seq_ids == sorted(set(seq_ids))
 
     def test_non_print_payload_passthrough(self, signing_mod, rsa_material):
         cert_pem, key_pem = rsa_material
@@ -242,9 +300,9 @@ class TestSignCommandPayload:
         out = signing_mod.sign_command_payload(
             {"print": {"command": "fan_speed_set"}}, cert_pem, key_pem
         )
-        assert isinstance(out, dict)
-        assert "header" in out
-        assert out["header"]["sign_string"]
+        assert isinstance(out, str)
+        header, _ = _parse_envelope(signing_mod, out)
+        assert header["sign_string"]
 
     def test_cert_without_key_raises(self, signing_mod, rsa_material):
         cert_pem, _ = rsa_material
@@ -265,139 +323,179 @@ class TestSignCommandPayload:
 
 
 # ---------------------------------------------------------------------------
-# get_version injection
+# app_cert_install command building
 # ---------------------------------------------------------------------------
 
 
-class TestInjectAppCertInstall:
-    # The real request shape: pybambu commands.GET_VERSION.
-    GET_VERSION = {"info": {"sequence_id": "0", "command": "get_version"}}
-
-    def test_injected_on_get_version(self, signing_mod):
-        out = signing_mod._inject_app_cert_install(
-            dict(self.GET_VERSION), "CERT", "CRL"
-        )
+class TestBuildAppCertInstall:
+    def test_command_built(self, signing_mod):
+        out = signing_mod._build_app_cert_install("CERT", "CRL")
         assert out["security"]["command"] == "app_cert_install"
         assert out["security"]["app_cert"] == "CERT"
         assert out["security"]["crl"] == "CRL"
-        # The original request is untouched.
-        assert out["info"] == self.GET_VERSION["info"]
+        assert out["security"]["sequence_id"] == "0"
 
-    def test_existing_security_not_clobbered(self, signing_mod):
-        payload = {**self.GET_VERSION, "security": {"command": "other"}}
-        out = signing_mod._inject_app_cert_install(payload, "CERT", "CRL")
-        assert out["security"] == {"command": "other"}
+    def test_template_not_mutated(self, signing_mod):
+        signing_mod._build_app_cert_install("CERT", "CRL")
+        assert signing_mod.APP_CERT_INSTALL_TEMPLATE["security"]["app_cert"] == ""
 
-    def test_no_injection_without_crl(self, signing_mod):
-        payload = dict(self.GET_VERSION)
-        assert signing_mod._inject_app_cert_install(payload, "CERT", "") == payload
+    def test_no_command_without_cert(self, signing_mod):
+        assert signing_mod._build_app_cert_install("", "CRL") is None
 
-    def test_no_injection_on_other_info_commands(self, signing_mod):
+    def test_no_command_without_crl(self, signing_mod):
+        assert signing_mod._build_app_cert_install("CERT", "") is None
+
+
+class TestIsGetVersion:
+    def test_get_version_detected(self, signing_mod):
+        payload = {"info": {"sequence_id": "0", "command": "get_version"}}
+        assert signing_mod._is_get_version(payload)
+
+    def test_other_info_commands_not_detected(self, signing_mod):
         payload = {"info": {"sequence_id": "0", "command": "pushmsg"}}
-        assert signing_mod._inject_app_cert_install(payload, "CERT", "CRL") == payload
+        assert not signing_mod._is_get_version(payload)
+
+    def test_non_dict(self, signing_mod):
+        assert not signing_mod._is_get_version("junk")
 
 
 # ---------------------------------------------------------------------------
-# rewrite_payload (end-to-end)
+# rewrite_payloads (end-to-end)
 # ---------------------------------------------------------------------------
 
 
-class TestRewritePayload:
-    def test_status_push_flags_cleared_unsigned(self, signing_mod, rsa_material):
+class TestRewritePayloads:
+    def test_status_push_no_command_unsigned(self, signing_mod, rsa_material):
+        # A status push has no 'command', so it is not signed even with
+        # valid material; only the flags are cleared.
         cert_pem, key_pem = rsa_material
-        out = signing_mod.rewrite_payload(
+        out = signing_mod.rewrite_payloads(
             {"print": {"fun": "3EC1AFFF9CFF", "state": "RUNNING"}},
             cert_pem,
             key_pem,
             "",
         )
-        assert "header" not in out
-        assert int(out["print"]["fun"], 16) & 0x20000000 == 0
+        assert len(out) == 1
+        answer = out[0]
+        assert answer["is_to_printer"] is True
+        section = json.loads(answer["payload"])
+        assert "header" not in section
+        assert "command" not in section["print"]
+        assert int(section["print"]["fun"], 16) & 0x20000000 == 0
+
+    def test_command_with_flags_cleared_before_signing(self, signing_mod, rsa_material):
+        # A payload with both command and flags is signed after the
+        # flags are cleared.
+        cert_pem, key_pem = rsa_material
+        out = signing_mod.rewrite_payloads(
+            {"print": {"command": "fan_speed_set", "fun": "3EC1AFFF9CFF"}},
+            cert_pem,
+            key_pem,
+            "",
+        )
+        assert len(out) == 1
+        header, to_sign_bytes = _signed_bytes(signing_mod, out[0]["payload"])
+        assert header["sign_string"]
+        section = json.loads(to_sign_bytes[len(b'{"print":') : -1])
+        assert int(section["fun"], 16) & 0x20000000 == 0
 
     def test_command_payload_signed(self, signing_mod, rsa_material):
         cert_pem, key_pem = rsa_material
-        out = signing_mod.rewrite_payload(
+        out = signing_mod.rewrite_payloads(
             {"print": {"command": "fan_speed_set", "speed": 5000}},
             cert_pem,
             key_pem,
             "",
         )
-        assert isinstance(out, dict)
-        header = out["header"]
+        assert len(out) == 1
+        wire = out[0]["payload"]
+        header, to_sign_bytes = _signed_bytes(signing_mod, wire)
         assert header["sign_string"]
-        # The signature must verify against the reference byte form.
-        to_sign = '{ "print": ' + json.dumps(out["print"]) + "}"
+        # The signature must verify against the exact signed bytes.
         key = serialization.load_pem_private_key(key_pem.encode(), password=None)
         key.public_key().verify(
             base64.b64decode(header["sign_string"]),
-            to_sign.encode("utf-8"),
+            to_sign_bytes,
             padding.PKCS1v15(),
             hashes.SHA256(),
         )
-        assert header["payload_len"] == len(to_sign.encode("utf-8"))
+        assert header["payload_len"] == len(to_sign_bytes)
 
-    def test_command_payload_broken_cert_returns_none(self, signing_mod):
-        assert (
-            signing_mod.rewrite_payload(
+    def test_command_payload_broken_cert_raises(self, signing_mod):
+        with pytest.raises(ValueError):
+            signing_mod.rewrite_payloads(
                 {"print": {"command": "gcode_line", "line": "M105"}},
                 "broken",
                 "",
                 "",
                 is_to_printer=True,
             )
-            is None
-        )
 
-    def test_command_payload_missing_key_returns_none(self, signing_mod, rsa_material):
+    def test_command_payload_missing_key_raises(self, signing_mod, rsa_material):
         cert_pem, _ = rsa_material
-        assert (
-            signing_mod.rewrite_payload(
+        with pytest.raises(ValueError):
+            signing_mod.rewrite_payloads(
                 {"print": {"command": "fan_speed_set"}}, cert_pem, "", ""
             )
-            is None
-        )
 
-    def test_received_command_payload_never_signed(self, signing_mod):
-        # Even with valid material, payloads received from the printer
-        # carrying a 'command' key are not signed.
+    def test_received_command_payload_unchanged_returns_none(self, signing_mod):
+        # Received payloads are never signed; without flags to clear
+        # nothing changes, so no answers.
         payload = {"print": {"command": "some_report"}}
-        out = signing_mod.rewrite_payload(
+        assert signing_mod.rewrite_payloads(
             payload, "", "", "", is_to_printer=False
-        )
-        assert out == payload
+        ) is None
 
     def test_received_command_payload_broken_material_ok(self, signing_mod):
         # Received payloads never touch signing material, so broken
         # material must not cause a failure.
         payload = {"print": {"command": "some_report", "flag3": 0x10}}
-        out = signing_mod.rewrite_payload(
+        out = signing_mod.rewrite_payloads(
             payload, "broken", "broken", "", is_to_printer=False
         )
-        assert out == {"print": {"command": "some_report", "flag3": 0}}
-
-    def test_status_push_no_material_flags_cleared(self, signing_mod):
-        out = signing_mod.rewrite_payload(
-            {"print": {"fun": "20000000"}}, "", "", ""
+        assert out[0]["payload"] == json.dumps(
+            {"print": {"command": "some_report", "flag3": 0}}
         )
-        assert out == {"print": {"fun": "0"}}
 
-    def test_get_version_injection(self, signing_mod, rsa_material):
+    def test_status_push_no_material_no_change(self, signing_mod):
+        # Nothing to sign, no flags set: nothing changed, no answers.
+        assert signing_mod.rewrite_payloads(
+            {"print": {"fun": "10000000"}}, "", "", ""
+        ) is None
+
+    def test_get_version_returns_cert_install_then_original(self, signing_mod, rsa_material):
         cert_pem, key_pem = rsa_material
-        out = signing_mod.rewrite_payload(
-            {"info": {"sequence_id": "0", "command": "get_version"}},
-            cert_pem,
-            key_pem,
-            "CRL",
+        original = {"info": {"sequence_id": "0", "command": "get_version"}}
+        out = signing_mod.rewrite_payloads(
+            original, cert_pem, key_pem, "CRL"
         )
-        assert out["security"]["command"] == "app_cert_install"
+        assert len(out) == 2
+        # The registration command is its own payload, emitted BEFORE
+        # the original.
+        install = json.loads(out[0]["payload"])
+        assert install["security"]["command"] == "app_cert_install"
+        assert install["security"]["app_cert"] == cert_pem
+        assert install["security"]["crl"] == "CRL"
+        # The original goes on unmodified after it.
+        assert json.loads(out[1]["payload"]) == original
+        assert all(a["is_to_printer"] is True for a in out)
 
-    def test_non_dict_payload_returns_none(self, signing_mod, rsa_material):
+    def test_get_version_without_crl_returns_none(self, signing_mod, rsa_material):
+        # No cert install possible: nothing needs to change, so no answers.
         cert_pem, key_pem = rsa_material
-        assert signing_mod.rewrite_payload("junk", cert_pem, key_pem, "") is None
+        original = {"info": {"sequence_id": "0", "command": "get_version"}}
+        assert signing_mod.rewrite_payloads(
+            original, cert_pem, key_pem, ""
+        ) is None
+
+    def test_non_dict_payload_passthrough(self, signing_mod, rsa_material):
+        # Not a dict: no print section, no changes, no answers.
+        cert_pem, key_pem = rsa_material
+        assert signing_mod.rewrite_payloads("junk", cert_pem, key_pem, "") is None
 
     def test_passthrough_without_material(self, signing_mod):
         payload = {"foo": 1}
-        assert signing_mod.rewrite_payload(payload, "", "", "") == payload
+        assert signing_mod.rewrite_payloads(payload, "", "", "") is None
 
 
 class TestCommandErrorLogging:
@@ -416,10 +514,10 @@ class TestCommandErrorLogging:
             }
         }
         with caplog.at_level("ERROR"):
-            out = signing_mod.rewrite_payload(
+            out = signing_mod.rewrite_payloads(
                 payload, "", "", "", is_to_printer=False
             )
-        assert out == payload  # pass-through, still logged
+        assert out is None  # nothing changed, but the failure was logged
         assert any(
             "set_fan" in r.getMessage()
             and "fan blocked" in r.getMessage()
@@ -441,7 +539,7 @@ class TestCommandErrorLogging:
             }
         }
         with caplog.at_level("ERROR"):
-            signing_mod.rewrite_payload(
+            signing_mod.rewrite_payloads(
                 payload, "", "", "", is_to_printer=False
             )
         assert any(
@@ -454,7 +552,7 @@ class TestCommandErrorLogging:
     def test_result_failed_without_err_code_logged(self, signing_mod, caplog):
         # "result": "failed" alone also marks a command failure.
         with caplog.at_level("ERROR"):
-            signing_mod.rewrite_payload(
+            signing_mod.rewrite_payloads(
                 {"print": {"command": "set_fan", "result": "failed"}},
                 "", "", "", is_to_printer=False,
             )
@@ -462,7 +560,7 @@ class TestCommandErrorLogging:
 
     def test_success_result_not_logged(self, signing_mod, caplog):
         with caplog.at_level("ERROR"):
-            signing_mod.rewrite_payload(
+            signing_mod.rewrite_payloads(
                 {"print": {"command": "set_fan", "result": "ok"}},
                 "", "", "", is_to_printer=False,
             )
@@ -471,7 +569,7 @@ class TestCommandErrorLogging:
     def test_zero_errno_not_logged(self, signing_mod, caplog):
         payload = {"print": {"command": "set_fan", "errno": 0, "reason": ""}}
         with caplog.at_level("ERROR"):
-            signing_mod.rewrite_payload(
+            signing_mod.rewrite_payloads(
                 payload, "", "", "", is_to_printer=False
             )
         assert caplog.records == []
@@ -480,7 +578,7 @@ class TestCommandErrorLogging:
         # 'errno' outside a print section (e.g. a status section) is not
         # a command error.
         with caplog.at_level("ERROR"):
-            signing_mod.rewrite_payload(
+            signing_mod.rewrite_payloads(
                 {"mc_print": {"errno": 2}}, "", "", "", is_to_printer=False
             )
         assert caplog.records == []

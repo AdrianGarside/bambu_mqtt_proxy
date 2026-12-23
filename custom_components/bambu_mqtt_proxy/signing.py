@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import itertools
 import json
 import logging
 import re
@@ -21,13 +22,14 @@ from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey, RSAPubl
 
 LOGGER = logging.getLogger(__name__)
 
-# Last error message logged; errors are only logged when the message
-# changes, and the state is reset on success.
-_LAST_ERROR: str | None = None
-
 SIGN_ALG = "RSA_SHA256"
 SIGN_VER = "v1.0"
 PRINT_FIELDS_TO_ENCRYPT = ["url", "param"]
+
+# Process-lifetime counter for stamped sequence_ids. The printer rejects
+# commands whose sequence_id repeats (replay detection), so a per-call
+# counter that restarts at every value fails verification.
+_SEQUENCE_COUNTER = itertools.count(10000)
 
 # Firmware signals MQTT signing via bit fields: "fun" is a hex string and
 # MQTT_SIGNATURE_REQUIRED is bit 0x20000000 of its integer value; newer
@@ -169,49 +171,62 @@ def _clear_signature_required_flags(msg: dict) -> dict:
     Mirrors pybambu's PrintFun.print_update detection:
     - "fun": hex string; clear bit 0x20000000 (MQTT_SIGNATURE_REQUIRED).
     - "flag3": int; clear bit 0x10 (AUTHORIZATION_CONTROL_ENABLED).
+
+    Returns the input unchanged (same object) when no bit was set, so
+    callers can detect "nothing changed" by identity.
     """
+    def _fun_has_bit(fun):
+        try:
+            return int(fun, 16) & MQTT_SIGNATURE_REQUIRED_FUN != 0
+        except (TypeError, ValueError):
+            return False
+
+    section = msg.get("print") if isinstance(msg, dict) else None
+    if not isinstance(section, dict):
+        return msg
+
+    fun = section.get("fun")
+    flag3 = section.get("flag3")
+    fun_cleared = isinstance(fun, str) and fun and _fun_has_bit(fun)
+    flag3_cleared = (
+        isinstance(flag3, int) and flag3 & AUTHORIZATION_CONTROL_ENABLED_FLAG3
+    )
+    if not fun_cleared and not flag3_cleared:
+        return msg
+
     msg = copy.deepcopy(msg)
-    section = msg.get("print")
-    if isinstance(section, dict):
-        fun = section.get("fun")
-        if isinstance(fun, str) and fun:
-            try:
-                value = int(fun, 16)
-            except ValueError:
-                pass
-            else:
-                if value & MQTT_SIGNATURE_REQUIRED_FUN:
-                    section["fun"] = format(
-                        value & ~MQTT_SIGNATURE_REQUIRED_FUN, "X"
-                    )
-        flag3 = section.get("flag3")
-        if (
-            isinstance(flag3, int)
-            and flag3 & AUTHORIZATION_CONTROL_ENABLED_FLAG3
-        ):
-            section["flag3"] = flag3 & ~AUTHORIZATION_CONTROL_ENABLED_FLAG3
+    section = msg["print"]
+    if fun_cleared:
+        section["fun"] = format(
+            int(fun, 16) & ~MQTT_SIGNATURE_REQUIRED_FUN, "X"
+        )
+    if flag3_cleared:
+        section["flag3"] = flag3 & ~AUTHORIZATION_CONTROL_ENABLED_FLAG3
     return msg
 
 
-def _inject_app_cert_install(msg: dict, slicer_cert: str, slicer_crl: str) -> dict:
-    """If the payload is a get_version request, add the security
-    app_cert_install command alongside it so the printer registers the
-    app cert with the app's CRL.
+def _build_app_cert_install(slicer_cert: str, slicer_crl: str) -> dict | None:
+    """Build the standalone security app_cert_install command so the
+    printer registers the app cert with the app's CRL.
 
-    The request shape is {"info": {"command": "get_version", ...}} (see
-    pybambu commands.GET_VERSION); responses use "print"/"mc_print" etc.
+    Returns None when the material is incomplete; the caller only emits
+    the command alongside (before) the original get_version request.
     """
-    info = msg.get("info")
-    is_get_version = isinstance(info, dict) and info.get("command") == "get_version"
-    if slicer_cert and slicer_crl and is_get_version:
-        msg = copy.deepcopy(msg)
-        install = copy.deepcopy({"security": dict(APP_CERT_INSTALL_TEMPLATE["security"])})
-        install["security"]["app_cert"] = slicer_cert
-        install["security"]["crl"] = slicer_crl
-        # Don't clobber an existing security block; only add if absent.
-        msg.setdefault("security", install["security"])
-        #LOGGER.info("INJECTING APP_CERT_INSTALL: %s", msg)
-    return msg
+    if not slicer_cert or not slicer_crl:
+        return None
+    install = copy.deepcopy(APP_CERT_INSTALL_TEMPLATE)
+    install["security"]["app_cert"] = slicer_cert
+    install["security"]["crl"] = slicer_crl
+    return install
+
+
+def _is_get_version(msg: Any) -> bool:
+    """True for the printer's version request
+    {"info": {"command": "get_version", ...}} (pybambu commands.GET_VERSION);
+    responses use "print"/"mc_print" etc.
+    """
+    info = msg.get("info") if isinstance(msg, dict) else None
+    return isinstance(info, dict) and info.get("command") == "get_version"
 
 
 def maybe_sign(
@@ -247,12 +262,9 @@ def maybe_sign(
                     msg["print"][field + "_enc"] = _rsa_pkcs1v15_encrypt_b64(
                         device_key, field_bytes
                     )
-                    del msg["print"][field]
 
-        import itertools
-        _sequence_counter = itertools.count(2000)
         if "print" in msg and isinstance(msg["print"], dict):
-            msg["print"]["sequence_id"] = str(next(_sequence_counter))
+            msg["print"]["sequence_id"] = str(next(_SEQUENCE_COUNTER))
 
         print_dump = json.dumps(
             msg["print"],
@@ -275,8 +287,8 @@ def maybe_sign(
             "sign_string": sig_b64,
             "sign_ver": SIGN_VER,
         }
-        header_text = json.dumps(header, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
-        ret = '{"header":' + header_text + ',"print":' + print_dump + "}"
+        header_text = json.dumps(header, separators=(",", ":"), ensure_ascii=False)
+        ret = '{"header":' + header_text + ',"print":' + to_sign[len('{"print":'):]
         #LOGGER.info(f"Modified content = {ret}")
         return ret
     except Exception as e:
@@ -331,51 +343,73 @@ APP_CERT_INSTALL_TEMPLATE = {
 }
 
 
-def rewrite_payload(
+def rewrite_payloads(
     payload: dict,
     slicer_cert: str,
     slicer_key: str,
     slicer_crl: str,
     device_cert_pem: str | None = None,
     is_to_printer: bool = True,
-) -> dict | None:
-    """Apply all proxy transformations to a JSON payload.
+) -> tuple[dict, ...] | None:
+    """Rewrite one payload into one or more payloads to publish.
 
-    1. Clear the signature-required signalling bits ("fun"/"flag3").
-    2. Inject the app-cert registration command on get_version requests.
-    3. When is_to_printer is set, sign payloads carrying print control
-       commands (fan speed, gcode lines, pushmsg, etc.); payloads received
-       from the printer are never signed.
+    1. When the payload is a get_version request, the app-cert
+       registration command is returned as its own payload BEFORE the
+       (unmodified) original, so both reach the printer.
+    2. When is_to_printer is set, payloads carrying print control
+       commands (fan speed, gcode lines, pushmsg, etc.) are signed;
+       payloads received from the printer are never signed.
+    3. Clear the signature-required signalling bits ("fun"/"flag3")
+       when the payload carries them.
     4. Log printer command failures (err_code/result) as HA errors.
 
-    Returns the rewritten payload, or None if the payload could not be
-    processed (invalid/missing signing material, bad device cert, signing
-    failure, etc.).
+    Returns a tuple of answer dicts {"payload": <str>, "is_to_printer":
+    <input direction>} in emission order, so a caller relaying the
+    answers keeps each payload's destination. None when nothing needs to
+    change (no cert install to emit, nothing to sign, no flags to
+    clear). Raises when processing fails (missing/invalid signing
+    material, bad device cert, signing failure, etc.).
     """
-    global _LAST_ERROR
-
-    # Clearing the signature-required flags requires no crypto and must
-    # always happen; errors there mean the payload is unusable.
     if not isinstance(payload, dict):
+        LOGGER.error("Payload is not a dict")
         return None
-    out = _clear_signature_required_flags(payload)
-    _check_command_errors(out)
 
-    try:
-        out = _inject_app_cert_install(out, slicer_cert, slicer_crl)
+    _check_command_errors(payload)
 
-        # Only payloads sent to the printer need the signed envelope;
-        # sign_command_payload checks for commands itself.
-        if is_to_printer:
-            out = sign_command_payload(
-                out, slicer_cert, slicer_key, device_cert_pem=device_cert_pem
+    answers: list[dict] = []
+    out = payload
+
+    if _is_get_version(payload):
+        install = _build_app_cert_install(slicer_cert, slicer_crl)
+        if install is not None:
+            # The registration command goes out as its own payload
+            # BEFORE the (unmodified) original, so both reach the printer.
+            answers.append(
+                {"payload": json.dumps(install), "is_to_printer": is_to_printer}
             )
+            answers.append(
+                {"payload": json.dumps(out), "is_to_printer": is_to_printer}
+            )
+            return tuple(answers)
 
-        _LAST_ERROR = None
-        return out
-    except Exception as e:  # noqa: BLE001
-        message = f"{type(e).__name__}: {e}"
-        if message != _LAST_ERROR:
-            LOGGER.error("Failed to rewrite payload: %s", message)
-            _LAST_ERROR = message
+    # Only payloads sent to the printer need the signed envelope;
+    # sign_command_payload checks for commands itself.
+    # Clear the signature-required bits BEFORE signing so the signed
+    # bytes never carry them, regardless of direction.
+    out = _clear_signature_required_flags(out)
+
+    if is_to_printer:
+        signed = sign_command_payload(
+            out, slicer_cert, slicer_key, device_cert_pem=device_cert_pem
+        )
+        if isinstance(signed, str):
+            # A literal wire string only appears from signing; its
+            # "print" section matches the signed bytes exactly and must
+            # never be re-serialized.
+            return ({"payload": signed, "is_to_printer": is_to_printer},)
+
+    # Unsigned: emit only when the flags were cleared; otherwise the
+    # payload would go out byte-identical to the input.
+    if out is payload:
         return None
+    return ({"payload": json.dumps(out), "is_to_printer": is_to_printer},)

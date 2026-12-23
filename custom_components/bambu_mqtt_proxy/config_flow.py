@@ -1,4 +1,4 @@
-"""Config flow for the Bambu MQTT Signing Proxy integration."""
+"""Config flow for the Bambu MQTT Proxy integration."""
 
 from __future__ import annotations
 
@@ -99,7 +99,7 @@ class BambuMqttProxyOptionsFlow(OptionsFlow):
 
 
 class BambuMqttProxyConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for the Bambu MQTT Signing Proxy."""
+    """Handle a config flow for the Bambu MQTT Proxy."""
 
     VERSION = 1
 
@@ -139,7 +139,7 @@ class BambuMqttProxyConfigFlow(ConfigFlow, domain=DOMAIN):
             errors = _validate_material(user_input)
             if not errors:
                 return self.async_create_entry(
-                    title="Bambu MQTT Signing Proxy",
+                    title="Bambu MQTT Proxy",
                     data={
                         CONF_SLICER_CERT: user_input.get(CONF_SLICER_CERT, ""),
                         CONF_SLICER_KEY: user_input.get(CONF_SLICER_KEY, ""),

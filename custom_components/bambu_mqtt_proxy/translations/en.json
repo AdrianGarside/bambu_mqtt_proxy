@@ -31,5 +31,21 @@
         }
       }
     }
+  },
+  "services": {
+    "rewrite_json": {
+      "name": "Rewrite JSON",
+      "description": "Rewrite, sign, and encrypt an MQTT payload for a Bambu printer.",
+      "fields": {
+        "payload": {
+          "name": "Payload",
+          "description": "The JSON payload to rewrite."
+        },
+        "is_to_printer": {
+          "name": "To printer",
+          "description": "True when the payload is going to the printer (signed); false when it came from the printer."
+        }
+      }
+    }
   }
 }

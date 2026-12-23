@@ -1,9 +1,10 @@
 """Support for the Bambu MQTT Signing Proxy integration.
 
 Exposes a service that other integrations can call with a JSON string.
-The service returns a modified version of that JSON: signing information
-is added, signing-required flags are stripped, and on get_version requests
-the app-cert registration command is injected.
+The service returns a list of payloads to publish instead: signing
+information is added, signing-required flags are stripped, and on
+get_version requests the app-cert registration command is returned as
+its own payload before the original request.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ from .const import (
     SERVICE_REWRITE_JSON,
 )
 from .device_cert import device_public_key_from_pem, extract_device_cert_pem
-from .signing import rewrite_payload
+from .signing import rewrite_payloads
 
 LOGGER = logging.getLogger(__name__)
 
@@ -58,8 +59,11 @@ def rewrite_payload_sync(
 ) -> ServiceResponse:
     """Perform the rewrite for one service call.
 
-    Returns {"payload": <json string>} on success, or {"payload": None}
-    when the payload could not be processed.
+    Returns {"payloads": [{"payload": ..., "is_to_printer": ...}, ...]}:
+    each answer says where it goes, is_to_printer True to the printer,
+    False as if the printer had sent it. Returns {"payloads": None} when
+    nothing needed to change; raises when processing fails (the caller
+    catches and keeps the original payload).
     """
     cert = entry_data.get(CONF_SLICER_CERT, "")
     key = entry_data.get(CONF_SLICER_KEY, "")
@@ -67,16 +71,13 @@ def rewrite_payload_sync(
     domain_data = hass.data.get(DOMAIN, {})
     device_cert_pem = domain_data.get(DATA_DEVICE_CERT_PEM)
 
-    # Missing signing material is an error: no result to return.
+    # Missing signing material is an error: log it to HA and raise.
     if not cert and not key:
-        LOGGER.error("No slicer certificate or key configured; cannot sign")
-        return {"payload": None}
+        message = "No slicer certificate or key configured; cannot sign"
+        LOGGER.error(message)
+        raise RuntimeError(message)
 
-    try:
-        payload: dict[str, Any] = json.loads(payload_str)
-    except Exception as err:  # noqa: BLE001
-        LOGGER.error("Failed to rewrite payload: %s %s", type(err), err)
-        return {"payload": None}
+    payload: dict[str, Any] = json.loads(payload_str)
 
     # Capture the printer's device certificate from app_cert_install
     # reports so subsequent command payloads can encrypt param/url.
@@ -87,17 +88,10 @@ def rewrite_payload_sync(
         except Exception as err:  # noqa: BLE001
             LOGGER.error("app_cert_install report has an unusable printer_cert: %s", err)
         else:
-            #LOGGER.info(f"GOT DEVICE CERT: {cert_pem}")
             device_cert_pem = cert_pem
             domain_data[DATA_DEVICE_CERT_PEM] = cert_pem
 
-    if device_cert_pem is None:
-        LOGGER.info(
-            "No printer device cert captured yet (waiting for an "
-            "app_cert_install report); command arguments will not be encrypted"
-        )
-
-    result = rewrite_payload(
+    answers = rewrite_payloads(
         payload,
         slicer_cert=cert,
         slicer_key=key,
@@ -105,15 +99,10 @@ def rewrite_payload_sync(
         device_cert_pem=device_cert_pem,
         is_to_printer=is_to_printer,
     )
-    if result is None:
-        return {"payload": None}
 
-    # Signed payloads are returned as a literal wire string whose "print"
-    # section must match the signed bytes exactly; never re-serialize.
-    if isinstance(result, str):
-        return {"payload": result}
-
-    return {"payload": json.dumps(result)}
+    # Serialize to a list: service responses cross the event loop via
+    # JSON-ish transport, and consumers check isinstance(answers, list).
+    return {"payloads": [dict(a) for a in answers] if answers is not None else None}
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -129,10 +118,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def handle_rewrite_json(call: ServiceCall) -> ServiceResponse:
         """Handle the rewrite_json service call.
 
-        Returns the rewritten payload as a JSON string, or None if the
-        input could not be processed (bad JSON, missing signing material,
-        etc.). is_to_printer indicates whether the payload is being sent
-        to the printer (sign commands) or received from it.
+        Returns {"payloads": [{"payload": ..., "is_to_printer": ...}]}:
+        each answer says where it goes, is_to_printer True to the printer,
+        False as if the printer had sent it. "payloads": None means the
+        input needed no change. Processing errors raise; the caller
+        catches and keeps the original payload unchanged.
 
         The work runs in a worker thread: cert/key parsing and RSA
         signing must never hold the event loop, which time-boxed callers

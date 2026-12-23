@@ -1,0 +1,18 @@
+rewrite_json:
+  name: Rewrite JSON
+  description: >
+    Rewrite, sign, and encrypt an MQTT payload for a Bambu printer.
+    Returns {"payloads": [{"payload": ..., "is_to_printer": ...}, ...]}:
+    each answer says where it goes; null means the payload needed no change.
+  fields:
+    payload:
+      required: true
+      selector:
+        text:
+          multiline: true
+      example: '{"print": {"command": "gcode_line", "param": "M105"}}'
+    is_to_printer:
+      required: false
+      default: true
+      selector:
+        boolean:
