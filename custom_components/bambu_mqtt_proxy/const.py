@@ -13,9 +13,7 @@ CONF_SLICER_CRL = "slicer_crl"
 SERVICE_REWRITE_JSON = "rewrite_json"
 WS_TYPE_REWRITE_JSON = "bambu_mqtt_proxy/rewrite_json"
 
-# Payload keys that indicate signing is required; the proxy strips them
-# so downstream consumers see a plain (already-signed) payload.
-SIGN_REQUIRED_KEYS = ("sign_required", "signature_required", "signing_required")
+
 
 # Template used to register the app cert + CRL with the printer.
 # Mirrors APP_CERT_INSTALL_TEMPLATE from ha-bambulab.

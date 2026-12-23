@@ -6,7 +6,7 @@ A Home Assistant custom integration that acts as a centralized signing proxy for
 
 This integration exposes a **service** (`bambu_mqtt_proxy.rewrite_json`) that other integrations can call with a JSON string. The service returns a modified version of that JSON with:
 
-1. **Signing-required flags stripped** — keys like `sign_required`, `signature_required`, and `signing_required` are removed from the payload so downstream consumers see a clean, already-signed payload.
+1. **Signing-required signalling cleared** — the firmware signals MQTT signature requirements via bit fields: bit `0x20000000` of `print.fun` (hex) and bit `0x10` of `print.flag3` (the newer authorization control system). The proxy clears both bits so downstream consumers see the printer as not requiring signatures (the proxy signs on their behalf).
 2. **App cert registration injected** — when the payload contains a `get_version` request, the proxy automatically injects the `security.app_cert_install` command to register the app's certificate and CRL with the printer.
 3. **Print payload signing** — messages whose first key is `print` are signed using the configured slicer certificate and private key (RSA-PKCS#1 v1.5 with SHA-256), and optional field encryption is applied using the printer's device certificate public key.
 

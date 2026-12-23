@@ -29,6 +29,14 @@ SIGN_ALG = "RSA_SHA256"
 SIGN_VER = "v1.0"
 PRINT_FIELDS_TO_ENCRYPT = ["url", "param"]
 
+# Firmware signals MQTT signing via bit fields: "fun" is a hex string and
+# MQTT_SIGNATURE_REQUIRED is bit 0x20000000 of its integer value; newer
+# firmware uses the newer authorization control system, signalled by
+# AUTHORIZATION_CONTROL_ENABLED (0x10) in "flag3". Developer mode clears
+# the fun bit; the proxy re-clears both when it signs on the app's behalf.
+MQTT_SIGNATURE_REQUIRED_FUN = 0x20000000
+AUTHORIZATION_CONTROL_ENABLED_FLAG3 = 0x00000010
+
 _CERT_BLOCK_RE = re.compile(
     r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
     re.DOTALL,
@@ -111,14 +119,35 @@ def _rsa_pkcs1v15_encrypt_b64(key: RSAPublicKey, plaintext: bytes) -> str:
     return base64.b64encode(out).decode("ascii")
 
 
-def _strip_sign_required_flags(msg: dict) -> dict:
-    """Return a copy of msg with keys that advertise that signing is
-    required removed from the top level and from the 'print' section."""
+def _clear_signature_required_flags(msg: dict) -> dict:
+    """Return a copy of msg with the signature-required signalling bits
+    cleared so downstream consumers see the printer as not requiring MQTT
+    signatures (the proxy signs on their behalf).
+
+    Mirrors pybambu's PrintFun.print_update detection:
+    - "fun": hex string; clear bit 0x20000000 (MQTT_SIGNATURE_REQUIRED).
+    - "flag3": int; clear bit 0x10 (AUTHORIZATION_CONTROL_ENABLED).
+    """
     msg = copy.deepcopy(msg)
-    for section in (msg, msg.get("print")):
-        if isinstance(section, dict):
-            for key in ("sign_required", "signature_required", "signing_required"):
-                section.pop(key, None)
+    section = msg.get("print")
+    if isinstance(section, dict):
+        fun = section.get("fun")
+        if isinstance(fun, str) and fun:
+            try:
+                value = int(fun, 16)
+            except ValueError:
+                pass
+            else:
+                if value & MQTT_SIGNATURE_REQUIRED_FUN:
+                    section["fun"] = format(
+                        value & ~MQTT_SIGNATURE_REQUIRED_FUN, "X"
+                    )
+        flag3 = section.get("flag3")
+        if (
+            isinstance(flag3, int)
+            and flag3 & AUTHORIZATION_CONTROL_ENABLED_FLAG3
+        ):
+            section["flag3"] = flag3 & ~AUTHORIZATION_CONTROL_ENABLED_FLAG3
     return msg
 
 
@@ -204,7 +233,7 @@ def rewrite_payload(
 ) -> dict | None:
     """Apply all proxy transformations to an incoming JSON payload.
 
-    1. Strip keys that indicate signing is required.
+    1. Clear the signature-required signalling bits ("fun"/"flag3").
     2. Inject the app-cert registration command on get_version requests.
     3. Sign 'print' payloads when signing material is configured.
 
@@ -214,7 +243,7 @@ def rewrite_payload(
     """
     global _LAST_ERROR
     try:
-        out = _strip_sign_required_flags(payload)
+        out = _clear_signature_required_flags(payload)
         out = _inject_app_cert_install(out, slicer_cert, slicer_crl)
 
         # Signing material must be valid whenever it is supplied; a
