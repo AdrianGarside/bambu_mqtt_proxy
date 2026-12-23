@@ -91,6 +91,14 @@ def _is_print_payload(msg: Any) -> bool:
     return "print" in msg
 
 
+def _has_commands(msg: Any) -> bool:
+    """True when the print section carries control commands (e.g. fan
+    speed changes, gcode lines, push commands). Status pushes without a
+    'command' entry do not need signing."""
+    section = msg.get("print") if isinstance(msg, dict) else None
+    return isinstance(section, dict) and bool(section.get("command"))
+
+
 def _rsa_pkcs1v15_encrypt_b64(key: RSAPublicKey, plaintext: bytes) -> str:
     """Blockwise RSA-PKCS#1 v1.5 encryption -> base64.
 
@@ -184,9 +192,6 @@ def maybe_sign(
     if not _is_print_payload(msg):
         return msg
 
-    if device_key is None:
-        _LOGGER.debug("maybe_sign: device_key is None; argument encryption unavailable")
-
     if device_key is not None and "print" in msg:
         for field in PRINT_FIELDS_TO_ENCRYPT:
             if field in msg["print"]:
@@ -214,6 +219,38 @@ def maybe_sign(
     }
 
 
+def sign_command_payload(
+    msg: dict,
+    slicer_cert: str,
+    slicer_key: str,
+    device_cert_pem: str | None = None,
+) -> dict:
+    """Sign a payload carrying print control commands.
+
+    Payloads without a print 'command' entry (e.g. status pushes) are
+    returned unchanged. Signing material must be valid whenever it is
+    supplied; a command payload without usable signing material is a
+    failure. Raises on any certificate/key parsing or signing failure.
+    """
+    if not _has_commands(msg):
+        return msg
+
+    cert_id = cert_id_from_pem(slicer_cert) if slicer_cert else None
+    if slicer_key:
+        signing_key = load_signing_key(slicer_key)
+    elif cert_id:
+        raise ValueError(
+            "command payload requires a signing key but none is configured"
+        )
+    if cert_id is None or signing_key is None:
+        return msg
+
+    device_key = (
+        public_key_from_cert_pem(device_cert_pem) if device_cert_pem else None
+    )
+    return maybe_sign(msg, cert_id, signing_key, device_key=device_key)
+
+
 APP_CERT_INSTALL_TEMPLATE = {
     "security": {
         "command": "app_cert_install",
@@ -230,40 +267,37 @@ def rewrite_payload(
     slicer_key: str,
     slicer_crl: str,
     device_cert_pem: str | None = None,
+    is_to_printer: bool = True,
 ) -> dict | None:
-    """Apply all proxy transformations to an incoming JSON payload.
+    """Apply all proxy transformations to a JSON payload.
 
     1. Clear the signature-required signalling bits ("fun"/"flag3").
     2. Inject the app-cert registration command on get_version requests.
-    3. Sign 'print' payloads when signing material is configured.
+    3. When is_to_printer is set, sign payloads carrying print control
+       commands (fan speed, gcode lines, pushmsg, etc.); payloads received
+       from the printer are never signed.
 
     Returns the rewritten payload, or None if the payload could not be
     processed (invalid/missing signing material, bad device cert, signing
     failure, etc.).
     """
     global _LAST_ERROR
+
+    # Clearing the signature-required flags requires no crypto and must
+    # always happen; errors there mean the payload is unusable.
+    if not isinstance(payload, dict):
+        return None
+    out = _clear_signature_required_flags(payload)
+
     try:
-        out = _clear_signature_required_flags(payload)
         out = _inject_app_cert_install(out, slicer_cert, slicer_crl)
 
-        # Signing material must be valid whenever it is supplied; a
-        # 'print' payload without usable signing material is a failure.
-        cert_id = None
-        signing_key = None
-        if slicer_cert:
-            cert_id = cert_id_from_pem(slicer_cert)
-            if slicer_key:
-                signing_key = load_signing_key(slicer_key)
-            elif _is_print_payload(out):
-                raise ValueError(
-                    "print payload requires a signing key but none is configured"
-                )
-        device_key = (
-            public_key_from_cert_pem(device_cert_pem) if device_cert_pem else None
-        )
-
-        if signing_key is not None and cert_id:
-            out = maybe_sign(out, cert_id, signing_key, device_key=device_key)
+        # Only payloads sent to the printer need the signed envelope;
+        # sign_command_payload checks for commands itself.
+        if is_to_printer:
+            out = sign_command_payload(
+                out, slicer_cert, slicer_key, device_cert_pem=device_cert_pem
+            )
 
         _LAST_ERROR = None
         return out

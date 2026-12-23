@@ -13,6 +13,10 @@ CONF_SLICER_CRL = "slicer_crl"
 SERVICE_REWRITE_JSON = "rewrite_json"
 WS_TYPE_REWRITE_JSON = "bambu_mqtt_proxy/rewrite_json"
 
+# Service call fields
+ATTR_PAYLOAD = "payload"
+ATTR_IS_TO_PRINTER = "is_to_printer"
+
 
 
 # Template used to register the app cert + CRL with the printer.

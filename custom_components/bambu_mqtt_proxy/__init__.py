@@ -25,6 +25,8 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
+    ATTR_IS_TO_PRINTER,
+    ATTR_PAYLOAD,
     CONF_SLICER_CERT,
     CONF_SLICER_CRL,
     CONF_SLICER_KEY,
@@ -39,7 +41,8 @@ PLATFORMS: list[Platform] = []
 
 SERVICE_REWRITE_SCHEMA = vol.Schema(
     {
-        vol.Required("payload"): cv.string,
+        vol.Required(ATTR_PAYLOAD): cv.string,
+        vol.Optional(ATTR_IS_TO_PRINTER, default=True): cv.boolean,
     }
 )
 
@@ -59,9 +62,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         Returns the rewritten payload as a JSON string, or None if the
         input could not be processed (bad JSON, missing signing material,
-        etc.).
+        etc.). is_to_printer indicates whether the payload is being sent
+        to the printer (sign commands) or received from it.
         """
-        payload_str: str = call.data["payload"]
+        payload_str: str = call.data[ATTR_PAYLOAD]
+        is_to_printer: bool = call.data.get(ATTR_IS_TO_PRINTER, True)
 
         # Gather signing material from the first (only) config entry.
         cert = entry.data.get(CONF_SLICER_CERT, "")
@@ -88,6 +93,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             slicer_key=key,
             slicer_crl=crl,
             device_cert_pem=device_cert_pem,
+            is_to_printer=is_to_printer,
         )
         if result is None:
             return {"payload": None}
