@@ -178,5 +178,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     hass.data[DOMAIN].pop(DATA_REWRITE_SYNC, None)
+    # Single instance (enforced by the config flow), so unloading this
+    # entry means the integration is gone: unregister so that HA fires
+    # the service removed event on uninstall.
+    if hass.services.has_service(DOMAIN, SERVICE_REWRITE_JSON):
+        hass.services.async_remove(DOMAIN, SERVICE_REWRITE_JSON)
     hass.data[DOMAIN].pop(entry.entry_id, None)
     return True

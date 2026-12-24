@@ -166,6 +166,34 @@ class FakeHass:
         self.service_calls = []
 
 
+class TestUnload:
+    @pytest.mark.asyncio
+    async def test_service_unregistered_when_last_entry_unloads(self, init_mod, env):
+        _, const, entry_data, _ = env
+        hass = FakeHass()
+        hass.services = _FakeServices(hass)
+        removed = []
+
+        def fake_register(domain, service, handler, **kw):
+            pass
+
+        def fake_has_service(domain, service):
+            return True
+
+        def fake_remove(domain, service):
+            removed.append((domain, service))
+
+        hass.services.async_register = fake_register
+        hass.services.has_service = fake_has_service
+        hass.services.async_remove = fake_remove
+
+        entry = types.SimpleNamespace(entry_id="e1", data=entry_data)
+        await init_mod.async_setup_entry(hass, entry)
+        assert await init_mod.async_unload_entry(hass, entry)
+
+        assert (const.DOMAIN, const.SERVICE_REWRITE_JSON) in removed
+
+
 def _cert_install_report(cert_pem):
     return json.dumps(
         {"print": {"command": "app_cert_install", "printer_cert": cert_pem}}
