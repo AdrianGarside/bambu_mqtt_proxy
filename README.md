@@ -16,12 +16,16 @@ This integration exposes a **service** (`bambu_mqtt_proxy.bambu_lab_process_mqtt
 
 1. Add this repository as a custom repository in HACS.
 2. Install "Bambu MQTT Proxy".
-3. Restart Home Assistant.
+3. Provide the necessary certificates during setup.
+4. Once installed, the ha-bambulab integration will detect the new service and raise an issue to allow it's use. Allow it.
 
 ### Manual
 
 1. Copy `custom_components/bambu_mqtt_proxy` into your Home Assistant `custom_components` directory.
 2. Restart Home Assistant.
+3. Add the integration.
+4. Provide the necessary certificates during setup.
+5. Once installed, the ha-bambulab integration will detect the new service and raise an issue to allow it's use. Allow it.
 
 ## Configuration
 
