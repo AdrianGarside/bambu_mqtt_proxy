@@ -1,0 +1,88 @@
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest cryptography
+
+      - name: Run tests
+        run: python -m pytest tests/ -v
+
+
+      - name: Update integration version from tag
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+
+          python - "$VERSION" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          manifest = Path(
+              "custom_components/bambu_mqtt_proxy/manifest.json"
+          )
+
+          data = json.loads(manifest.read_text())
+          data["version"] = sys.argv[1]
+
+          manifest.write_text(
+              json.dumps(data, indent=2) + "\n"
+          )
+
+          print(f"Updated integration version to {sys.argv[1]}")
+          PY
+
+          
+      - name: Commit updated manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add custom_components/bambu_mqtt_proxy/manifest.json
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Update integration version to ${GITHUB_REF_NAME#v}"
+            git push origin HEAD:main
+          fi
+
+
+      - name: Build integration ZIP
+        run: |
+          mkdir -p dist/custom_components
+
+          cp -r custom_components/bambu_mqtt_proxy \
+            dist/custom_components/
+
+          cd dist
+          zip -r ../bambu_mqtt_proxy.zip custom_components
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: bambu_mqtt_proxy.zip
