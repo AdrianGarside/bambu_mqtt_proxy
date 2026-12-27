@@ -8,6 +8,8 @@
   "integration_type": "service",
   "issue_tracker": "https://github.com/adrian/bambu_mqtt_proxy/issues",
   "iot_class": "local_polling",
-  "requirements": ["cryptography>=42.0.0"],
-  "version": "0.1.0"
+  "requirements": [
+    "cryptography>=42.0.0"
+  ],
+  "version": "0.1.3"
 }
